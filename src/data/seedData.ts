@@ -8,6 +8,16 @@ export const INITIAL_STATUSES: string[] = [
   'FEITO',
 ];
 
+export const INITIAL_STATUS_COLORS: Record<string, string> = {
+  OK: '#86efac',
+  FAZENDO: '#fef08a',
+  TECPRINTER: '#fbcfe8',
+  CANCELADO: '#ef4444',
+  AGUARDANDO: '#fed7aa',
+  'FALTANDO PARTE': '#fdba74',
+  FEITO: '#A9D18E',
+};
+
 export const INITIAL_MATERIALS: string[] = [
   'NOVO(RCC)',
   'VELHO(OYAPOQ LISO)',
@@ -160,6 +170,35 @@ export function getDateAgeStyle(dataHora: string): string {
   return 'bg-[#C00000]/85 text-white';
 }
 
+export function getContrastTextColor(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#0f172a';
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance < 0.45 ? '#ffffff' : '#0f172a';
+}
+
+export function resolveStatusInlineStyle(
+  situacao: string,
+  statusColors?: Record<string, string>
+): { backgroundColor: string; color: string; borderColor: string } | undefined {
+  const key = situacao.trim();
+  if (!key) return undefined;
+  const upper = key.toUpperCase();
+  const hex =
+    statusColors?.[key] ||
+    statusColors?.[upper] ||
+    INITIAL_STATUS_COLORS[upper];
+  if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return undefined;
+  return {
+    backgroundColor: hex,
+    color: getContrastTextColor(hex),
+    borderColor: '#cbd5e1',
+  };
+}
+
 export function incrementQuantityValue(current: string): string {
   const trimmed = current.trim();
   if (!trimmed) return '1';
@@ -173,6 +212,21 @@ export function incrementQuantityValue(current: string): string {
   // Plain integer like "4" -> "5"
   if (/^\d+$/.test(trimmed)) {
     return String(Number(trimmed) + 1);
+  }
+  return trimmed;
+}
+
+export function decrementQuantityValue(current: string): string {
+  const trimmed = current.trim();
+  if (!trimmed) return '0';
+  const fracMatch = trimmed.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (fracMatch) {
+    const num = Math.max(0, Number(fracMatch[1]) - 1);
+    const den = fracMatch[2];
+    return `${num}/${den}`;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return String(Math.max(0, Number(trimmed) - 1));
   }
   return trimmed;
 }

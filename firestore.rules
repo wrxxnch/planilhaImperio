@@ -126,8 +126,8 @@ service cloud.firestore {
     }
 
     function isValidSheetLists(data) {
-      return data.keys().hasAll(['materials', 'productTypes', 'sizes', 'statuses', 'updatedByUid', 'updatedAt']) &&
-        data.keys().hasOnly(['materials', 'productTypes', 'sizes', 'statuses', 'updatedByUid', 'updatedAt']) &&
+      return data.keys().hasAll(['materials', 'productTypes', 'sizes', 'statuses', 'statusColors', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['materials', 'productTypes', 'sizes', 'statuses', 'statusColors', 'updatedByUid', 'updatedAt']) &&
         data.materials is list &&
         data.materials.size() <= 150 &&
         (data.materials.size() == 0 || (data.materials[0] is string && data.materials[0].size() <= 80)) &&
@@ -140,6 +140,8 @@ service cloud.firestore {
         data.statuses is list &&
         data.statuses.size() <= 40 &&
         (data.statuses.size() == 0 || (data.statuses[0] is string && data.statuses[0].size() <= 40)) &&
+        data.statusColors is map &&
+        data.statusColors.size() <= 40 &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedAt is timestamp;
     }
@@ -259,7 +261,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'materials', 'productTypes', 'sizes', 'statuses', 'updatedByUid', 'updatedAt'
+          'materials', 'productTypes', 'sizes', 'statuses', 'statusColors', 'updatedByUid', 'updatedAt'
         ]) &&
         hasEditorAccess();
       allow delete: if isAdmin() && isValidId(configId);

@@ -8,17 +8,17 @@ export function HowToUseView() {
     {
       topic: 'Edição direta na lista em tempo real',
       detail:
-        'Clique em qualquer célula da tabela (Produto, Situação, Data/hora, Material, Produto/peça, Tamanho ou Quantidade) para editar. Todas as alterações são sincronizadas instantaneamente com todos os usuários conectados.',
+        'Clique em qualquer célula editável da tabela (Produto, Situação, Material, Produto/peça, Tamanho ou Quantidade) para alterar. A coluna C (Data/hora) é registrada na criação e permanece somente leitura. Use Ctrl+Z para desfazer (inclusive exclusões acidentais) e Ctrl+Y para refazer.',
     },
     {
-      topic: 'Status (Coluna B)',
+      topic: 'Status e cores personalizadas (Coluna B)',
       detail:
-        'Escolha OK, FAZENDO, FEITO, TECPRINTER, AGUARDANDO, FALTANDO PARTE ou CANCELADO. As cores dos status são aplicadas automaticamente mantendo o texto legível.',
+        'Escolha OK, FAZENDO, FEITO, TECPRINTER, AGUARDANDO, FALTANDO PARTE, CANCELADO ou novas situações criadas no painel Admin > Editar Listas com seletor de cores.',
     },
     {
       topic: 'Data e hora do status',
       detail:
-        'Ao alterar a situação de um item para OK ou FAZENDO, o sistema registra automaticamente o momento da atualização. A coluna C (Data/hora) preserva a data e hora de inclusão do item.',
+        'Ao alterar a situação de um item para OK ou FAZENDO, o sistema registra automaticamente o momento da atualização. A coluna C (Data/hora) preserva a data e hora de inclusão do item sem permitir edição.',
     },
     {
       topic: 'Listas de Produtos, Materiais e Tamanhos',
@@ -26,9 +26,9 @@ export function HowToUseView() {
         'Editores e administradores podem adicionar novas opções de Material, Produto/peça e Tamanho diretamente pelo menu suspenso da célula ("+ Adicionar..."), pela aba Listas ou no menu Admin > Editar Listas.',
     },
     {
-      topic: 'Contador incremental (Coluna G)',
+      topic: 'Contadores de quantidade (Coluna G)',
       detail:
-        'Para quantidades numéricas (ex.: 4) ou fracionadas (ex.: 31/100), clique no botão "+" ao lado do valor na coluna Quantidade para somar +1 rapidamente.',
+        'Para quantidades numéricas (ex.: 4) ou fracionadas (ex.: 31/100), clique nos botões "-" e "+" ao lado do valor na coluna Quantidade para subtrair -1 ou somar +1 rapidamente.',
     },
   ];
 

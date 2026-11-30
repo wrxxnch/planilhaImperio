@@ -205,6 +205,10 @@
           "type": "array",
           "description": "Available status options"
         },
+        "statusColors": {
+          "type": "object",
+          "description": "Hex color mapping keyed by status name"
+        },
         "updatedByUid": {
           "type": "string",
           "description": "UID of last editor",
@@ -217,7 +221,7 @@
           "description": "Server timestamp of last update"
         }
       },
-      "required": ["materials", "productTypes", "sizes", "statuses", "updatedByUid", "updatedAt"]
+      "required": ["materials", "productTypes", "sizes", "statuses", "statusColors", "updatedByUid", "updatedAt"]
     },
     "CollaboratorPresence": {
       "title": "CollaboratorPresence",

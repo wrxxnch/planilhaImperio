@@ -66,6 +66,7 @@ export interface SheetLists {
   productTypes: string[];
   sizes: string[];
   statuses: string[];
+  statusColors: Record<string, string>;
   updatedByUid: string;
   updatedAt?: unknown;
 }

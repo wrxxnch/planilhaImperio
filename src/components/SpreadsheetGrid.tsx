@@ -1,20 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Download,
   Eye,
   EyeOff,
   Plus,
+  Redo2,
   Search,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { useSheet } from '../context/SheetContext';
 import {
+  decrementQuantityValue,
   getDateAgeStyle,
   getRowTintStyle,
   getStatusCellStyle,
   incrementQuantityValue,
+  resolveStatusInlineStyle,
 } from '../data/seedData';
 import { LIMITS, type SheetItem } from '../types/sheet';
 import { AddItemModal } from './AddItemModal';
@@ -224,7 +228,42 @@ export function SpreadsheetGrid() {
     updateSheetItemField,
     deleteSheetItem,
     setActiveItemPresence,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    historyNotice,
+    dismissHistoryNotice,
   } = useSheet();
+
+  useEffect(() => {
+    if (!canEdit) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (canUndo) {
+          e.preventDefault();
+          void undo();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (canRedo) {
+          e.preventDefault();
+          void redo();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [canEdit, canUndo, canRedo, undo, redo]);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -439,17 +478,71 @@ export function SpreadsheetGrid() {
           </button>
 
           {canEdit && (
-            <button
-              type="button"
-              onClick={() => setAddModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-            >
-              <Plus className="w-4 h-4" />
-              Adicionar Item
-            </button>
+            <>
+              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => void undo()}
+                  disabled={!canUndo}
+                  title="Desfazer última ação (Ctrl+Z)"
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0 border-r border-slate-200"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Desfazer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void redo()}
+                  disabled={!canRedo}
+                  title="Refazer ação desfeita (Ctrl+Y)"
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                  Refazer
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              >
+                <Plus className="w-4 h-4" />
+                Adicionar Item
+              </button>
+            </>
           )}
         </div>
       </div>
+
+      {historyNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white rounded-xl px-4 py-2.5 text-xs"
+        >
+          <span>{historyNotice.message}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {historyNotice.canQuickUndo && canUndo && (
+              <button
+                type="button"
+                onClick={() => void undo()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer whitespace-nowrap"
+              >
+                <Undo2 className="w-3 h-3" />
+                Desfazer agora
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={dismissHistoryNotice}
+              aria-label="Fechar aviso"
+              className="p-1 text-slate-300 hover:text-white rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* High-Density Spreadsheet Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -506,6 +599,9 @@ export function SpreadsheetGrid() {
                   const statusStyle = showConditional
                     ? getStatusCellStyle(item.situacao)
                     : { bg: 'bg-white', text: 'text-slate-900', border: 'border-slate-200' };
+                  const customStatusStyle = showConditional
+                    ? resolveStatusInlineStyle(item.situacao, lists.statusColors)
+                    : undefined;
                   const dateStyle = showConditional ? getDateAgeStyle(item.dataHora) : '';
                   const activePeers = otherCollaborators.filter(
                     (p) => p.activeItemId === item.id
@@ -565,9 +661,16 @@ export function SpreadsheetGrid() {
                             onChange={(e) =>
                               void updateSheetItemField(item.id, 'situacao', e.target.value)
                             }
-                            className={`w-full px-2 py-1 text-xs font-semibold rounded border focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer ${statusStyle.bg} ${statusStyle.text} ${statusStyle.border}`}
+                            style={customStatusStyle}
+                            className={`w-full px-2 py-1 text-xs font-semibold rounded border focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer ${
+                              customStatusStyle
+                                ? ''
+                                : `${statusStyle.bg} ${statusStyle.text} ${statusStyle.border}`
+                            }`}
                           >
-                            <option value="">—</option>
+                            <option value="" className="bg-white text-slate-900">
+                              —
+                            </option>
                             {statusOptions.map((st) => (
                               <option key={st} value={st} className="bg-white text-slate-900">
                                 {st}
@@ -576,23 +679,26 @@ export function SpreadsheetGrid() {
                           </select>
                         ) : (
                           <span
-                            className={`inline-block w-full px-2 py-1 text-xs font-semibold rounded border ${statusStyle.bg} ${statusStyle.text} ${statusStyle.border}`}
+                            style={customStatusStyle}
+                            className={`inline-block w-full px-2 py-1 text-xs font-semibold rounded border ${
+                              customStatusStyle
+                                ? ''
+                                : `${statusStyle.bg} ${statusStyle.text} ${statusStyle.border}`
+                            }`}
                           >
                             {item.situacao || '—'}
                           </span>
                         )}
                       </td>
 
-                      {/* C · Data/hora */}
-                      <td className={`py-1 px-1.5 border-r border-slate-200 ${dateStyle}`}>
-                        <EditableTextCell
-                          value={item.dataHora}
-                          canEdit={canEdit}
-                          maxLength={LIMITS.DATA_HORA_MAX}
-                          mono
-                          onFocusRow={() => setActiveItemPresence(item.id)}
-                          onSave={(next) => void updateSheetItemField(item.id, 'dataHora', next)}
-                        />
+                      {/* C · Data/hora (somente leitura) */}
+                      <td className={`py-1 px-2 border-r border-slate-200 ${dateStyle}`}>
+                        <span
+                          className="px-1 py-1 block text-xs font-mono tabular-nums truncate"
+                          title="Data e hora registradas na inclusão do item (não editável)"
+                        >
+                          {item.dataHora || '—'}
+                        </span>
                       </td>
 
                       {/* D · Material */}
@@ -680,40 +786,68 @@ export function SpreadsheetGrid() {
                         )}
                       </td>
 
-                      {/* G · Quantidade + Increment button */}
+                      {/* G · Quantidade + Decrement / Increment buttons */}
                       <td className="py-1 px-1.5 border-r border-slate-200">
-                        <div className="flex items-center gap-1">
-                          <div className="flex-1 min-w-0">
-                            <EditableTextCell
-                              value={item.quantidade}
-                              canEdit={canEdit}
-                              maxLength={LIMITS.QUANTIDADE_MAX}
-                              mono
-                              onFocusRow={() => setActiveItemPresence(item.id)}
-                              onSave={(next) =>
-                                void updateSheetItemField(item.id, 'quantidade', next)
-                              }
-                            />
-                          </div>
-                          {canEdit &&
-                            (item.quantidade.trim() === '' ||
-                              /^\d+(\s*\/\s*\d+)?$/.test(item.quantidade.trim())) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void updateSheetItemField(
-                                    item.id,
-                                    'quantidade',
-                                    incrementQuantityValue(item.quantidade)
-                                  )
-                                }
-                                title="Somar +1 na quantidade"
-                                className="px-1.5 py-0.5 text-[11px] font-mono font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded transition-colors cursor-pointer shrink-0"
-                              >
-                                +
-                              </button>
-                            )}
-                        </div>
+                        {(() => {
+                          const qtyTrimmed = item.quantidade.trim();
+                          const canStepQty =
+                            canEdit &&
+                            (qtyTrimmed === '' || /^\d+(\s*\/\s*\d+)?$/.test(qtyTrimmed));
+                          const canDecrementQty =
+                            canStepQty &&
+                            qtyTrimmed !== '' &&
+                            decrementQuantityValue(qtyTrimmed) !== qtyTrimmed;
+
+                          return (
+                            <div className="flex items-center gap-1">
+                              <div className="flex-1 min-w-0">
+                                <EditableTextCell
+                                  value={item.quantidade}
+                                  canEdit={canEdit}
+                                  maxLength={LIMITS.QUANTIDADE_MAX}
+                                  mono
+                                  onFocusRow={() => setActiveItemPresence(item.id)}
+                                  onSave={(next) =>
+                                    void updateSheetItemField(item.id, 'quantidade', next)
+                                  }
+                                />
+                              </div>
+                              {canStepQty && (
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={!canDecrementQty}
+                                    onClick={() =>
+                                      void updateSheetItemField(
+                                        item.id,
+                                        'quantidade',
+                                        decrementQuantityValue(item.quantidade)
+                                      )
+                                    }
+                                    title="Subtrair -1 na quantidade"
+                                    className="px-1.5 py-0.5 text-[11px] font-mono font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-35 disabled:cursor-not-allowed border border-slate-300 rounded transition-colors cursor-pointer shrink-0"
+                                  >
+                                    -
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void updateSheetItemField(
+                                        item.id,
+                                        'quantidade',
+                                        incrementQuantityValue(item.quantidade)
+                                      )
+                                    }
+                                    title="Somar +1 na quantidade"
+                                    className="px-1.5 py-0.5 text-[11px] font-mono font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded transition-colors cursor-pointer shrink-0"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Última edição & delete */}

@@ -38,6 +38,7 @@ import {
   INITIAL_PRODUCT_TYPES,
   INITIAL_ROWS,
   INITIAL_SIZES,
+  INITIAL_STATUS_COLORS,
   INITIAL_STATUSES,
 } from '../data/seedData';
 
@@ -77,8 +78,16 @@ interface SheetContextValue {
   removeProductTypeOption: (name: string) => Promise<void>;
   addSizeOption: (name: string) => Promise<void>;
   removeSizeOption: (name: string) => Promise<void>;
-  addStatusOption: (name: string) => Promise<void>;
+  addStatusOption: (name: string, color?: string) => Promise<void>;
+  updateStatusColor: (name: string, color: string) => Promise<void>;
   removeStatusOption: (name: string) => Promise<void>;
+
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  historyNotice: { message: string; canQuickUndo?: boolean } | null;
+  dismissHistoryNotice: () => void;
 
   upsertAccessGrant: (email: string, displayName: string, role: AccessRole) => Promise<void>;
   removeAccessGrant: (emailKey: string) => Promise<void>;
@@ -89,6 +98,31 @@ interface SheetContextValue {
   seedInitialData: () => Promise<void>;
 }
 
+type EditableSheetField =
+  | 'produto'
+  | 'situacao'
+  | 'dataHora'
+  | 'material'
+  | 'produtoPeca'
+  | 'tamanho'
+  | 'quantidade';
+
+type HistoryAction =
+  | { type: 'create'; item: SheetItem }
+  | { type: 'delete'; item: SheetItem }
+  | {
+      type: 'update';
+      itemId: string;
+      produtoLabel: string;
+      field: EditableSheetField;
+      oldValue: string;
+      newValue: string;
+      oldStatusUpdatedAt: string;
+      newStatusUpdatedAt: string;
+    };
+
+const MAX_HISTORY = 40;
+
 const SheetContext = createContext<SheetContextValue | null>(null);
 
 const DEFAULT_LISTS: SheetLists = {
@@ -96,6 +130,7 @@ const DEFAULT_LISTS: SheetLists = {
   productTypes: INITIAL_PRODUCT_TYPES,
   sizes: INITIAL_SIZES,
   statuses: INITIAL_STATUSES,
+  statusColors: INITIAL_STATUS_COLORS,
   updatedByUid: '',
 };
 
@@ -116,9 +151,37 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
   const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
 
+  const [undoStack, setUndoStack] = useState<HistoryAction[]>([]);
+  const [redoStack, setRedoStack] = useState<HistoryAction[]>([]);
+  const [historyNotice, setHistoryNotice] = useState<{
+    message: string;
+    canQuickUndo?: boolean;
+  } | null>(null);
+
   const autoSeededRef = useRef(false);
   const requestSentRef = useRef<string | null>(null);
   const activeItemRef = useRef<string>('');
+  const historyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const historyBusyRef = useRef(false);
+
+  const showNotice = useCallback((message: string, canQuickUndo = false) => {
+    if (historyTimerRef.current) {
+      clearTimeout(historyTimerRef.current);
+    }
+    setHistoryNotice({ message, canQuickUndo });
+    historyTimerRef.current = setTimeout(() => {
+      setHistoryNotice(null);
+      historyTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const dismissHistoryNotice = useCallback(() => {
+    if (historyTimerRef.current) {
+      clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    setHistoryNotice(null);
+  }, []);
 
   // 1. Auth listener
   useEffect(() => {
@@ -139,6 +202,9 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         setAccessGrants([]);
         setAccessRequests([]);
         setPresence([]);
+        setUndoStack([]);
+        setRedoStack([]);
+        setHistoryNotice(null);
         setViewOnlyPreview(false);
         requestSentRef.current = null;
       }
@@ -268,6 +334,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: INITIAL_PRODUCT_TYPES,
         sizes: INITIAL_SIZES,
         statuses: INITIAL_STATUSES,
+        statusColors: INITIAL_STATUS_COLORS,
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
       });
@@ -320,6 +387,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             productTypes: data.productTypes ?? INITIAL_PRODUCT_TYPES,
             sizes: data.sizes ?? INITIAL_SIZES,
             statuses: data.statuses ?? INITIAL_STATUSES,
+            statusColors: data.statusColors ?? INITIAL_STATUS_COLORS,
             updatedByUid: data.updatedByUid ?? '',
             updatedAt: data.updatedAt,
           });
@@ -329,6 +397,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             productTypes: INITIAL_PRODUCT_TYPES,
             sizes: INITIAL_SIZES,
             statuses: INITIAL_STATUSES,
+            statusColors: INITIAL_STATUS_COLORS,
             updatedByUid: user.uid,
           });
         }
@@ -485,6 +554,11 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user]);
 
+  const pushHistory = useCallback((action: HistoryAction) => {
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), action]);
+    setRedoStack([]);
+  }, []);
+
   // 9. Sheet Item CRUD
   const addSheetItem = useCallback(
     async (produto: string, dataHora: string) => {
@@ -501,39 +575,53 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         LIMITS.DISPLAY_NAME_MAX
       );
 
+      const snapshotItem: SheetItem = {
+        id: newId,
+        rowOrder: nextOrder,
+        produto: cleanProduto,
+        situacao: '',
+        dataHora: cleanDataHora,
+        statusUpdatedAt: '',
+        material: '',
+        produtoPeca: '',
+        tamanho: '',
+        quantidade: '',
+        createdByUid: user.uid,
+        createdByName: displayName,
+        updatedByUid: user.uid,
+        updatedByName: displayName,
+      };
+
       try {
         await setDoc(doc(db, 'sheet_items', newId), {
-          rowOrder: nextOrder,
-          produto: cleanProduto,
-          situacao: '',
-          dataHora: cleanDataHora,
-          statusUpdatedAt: '',
-          material: '',
-          produtoPeca: '',
-          tamanho: '',
-          quantidade: '',
-          createdByUid: user.uid,
-          createdByName: displayName,
-          updatedByUid: user.uid,
-          updatedByName: displayName,
+          rowOrder: snapshotItem.rowOrder,
+          produto: snapshotItem.produto,
+          situacao: snapshotItem.situacao,
+          dataHora: snapshotItem.dataHora,
+          statusUpdatedAt: snapshotItem.statusUpdatedAt,
+          material: snapshotItem.material,
+          produtoPeca: snapshotItem.produtoPeca,
+          tamanho: snapshotItem.tamanho,
+          quantidade: snapshotItem.quantidade,
+          createdByUid: snapshotItem.createdByUid,
+          createdByName: snapshotItem.createdByName,
+          updatedByUid: snapshotItem.updatedByUid,
+          updatedByName: snapshotItem.updatedByName,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        pushHistory({ type: 'create', item: snapshotItem });
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `sheet_items/${newId}`);
       }
     },
-    [user, canEdit, items]
+    [user, canEdit, items, pushHistory]
   );
 
   const updateSheetItemField = useCallback(
-    async (
-      itemId: string,
-      field: 'produto' | 'situacao' | 'dataHora' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
-      value: string
-    ) => {
+    async (itemId: string, field: EditableSheetField, value: string) => {
       if (!user || !canEdit || !db) return;
-      const maxMap: Record<typeof field, number> = {
+      const maxMap: Record<EditableSheetField, number> = {
         produto: LIMITS.PRODUTO_MAX,
         situacao: LIMITS.SITUACAO_MAX,
         dataHora: LIMITS.DATA_HORA_MAX,
@@ -545,6 +633,9 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       const truncated = value.slice(0, maxMap[field]);
       if (field === 'produto' && !truncated.trim()) return;
       if (field === 'dataHora' && !truncated.trim()) return;
+
+      const existing = items.find((i) => i.id === itemId);
+      if (existing && existing[field] === truncated) return;
 
       const displayName = (user.displayName || user.email || 'Colaborador').slice(
         0,
@@ -558,47 +649,207 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       };
 
+      let nextStatusUpdatedAt = existing?.statusUpdatedAt || '';
       // Replicate VBA "Data e hora do status" behavior from "Como usar"
       if (field === 'situacao') {
         const upper = truncated.trim().toUpperCase();
-        if (upper === 'OK' || upper === 'FAZENDO') {
-          updates.statusUpdatedAt = formatPtBrDateTime();
-        } else {
-          updates.statusUpdatedAt = '';
-        }
+        nextStatusUpdatedAt = upper === 'OK' || upper === 'FAZENDO' ? formatPtBrDateTime() : '';
+        updates.statusUpdatedAt = nextStatusUpdatedAt;
       }
 
       try {
         await updateDoc(doc(db, 'sheet_items', itemId), updates);
+        if (existing) {
+          pushHistory({
+            type: 'update',
+            itemId,
+            produtoLabel: existing.produto,
+            field,
+            oldValue: existing[field],
+            newValue: truncated,
+            oldStatusUpdatedAt: existing.statusUpdatedAt || '',
+            newStatusUpdatedAt: nextStatusUpdatedAt,
+          });
+        }
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `sheet_items/${itemId}`);
       }
     },
-    [user, canEdit]
+    [user, canEdit, items, pushHistory]
   );
 
   const deleteSheetItem = useCallback(
     async (itemId: string) => {
       if (!user || !canEdit || !db) return;
+      const existing = items.find((i) => i.id === itemId);
       try {
         await deleteDoc(doc(db, 'sheet_items', itemId));
+        if (existing) {
+          pushHistory({ type: 'delete', item: existing });
+          showNotice(`Linha "${existing.produto}" removida. Use Ctrl+Z para desfazer.`, true);
+        }
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `sheet_items/${itemId}`);
       }
     },
-    [user, canEdit]
+    [user, canEdit, items, pushHistory, showNotice]
   );
+
+  const undo = useCallback(async () => {
+    if (!user || !canEdit || !db || historyBusyRef.current) return;
+    const lastAction = undoStack[undoStack.length - 1];
+    if (!lastAction) return;
+
+    historyBusyRef.current = true;
+    const displayName = (user.displayName || user.email || 'Colaborador').slice(
+      0,
+      LIMITS.DISPLAY_NAME_MAX
+    );
+
+    try {
+      if (lastAction.type === 'create') {
+        await deleteDoc(doc(db, 'sheet_items', lastAction.item.id));
+        showNotice(`Adição de "${lastAction.item.produto}" desfeita.`);
+      } else if (lastAction.type === 'delete') {
+        const item = lastAction.item;
+        await setDoc(doc(db, 'sheet_items', item.id), {
+          rowOrder: item.rowOrder,
+          produto: item.produto.slice(0, LIMITS.PRODUTO_MAX),
+          situacao: item.situacao.slice(0, LIMITS.SITUACAO_MAX),
+          dataHora: item.dataHora.slice(0, LIMITS.DATA_HORA_MAX),
+          statusUpdatedAt: (item.statusUpdatedAt || '').slice(0, LIMITS.DATA_HORA_MAX),
+          material: item.material.slice(0, LIMITS.MATERIAL_MAX),
+          produtoPeca: item.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
+          tamanho: item.tamanho.slice(0, LIMITS.TAMANHO_MAX),
+          quantidade: item.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+          createdByUid: user.uid,
+          createdByName: (item.createdByName || displayName).slice(0, LIMITS.DISPLAY_NAME_MAX),
+          updatedByUid: user.uid,
+          updatedByName: displayName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showNotice(`Linha "${item.produto}" restaurada.`);
+      } else {
+        const updates: Record<string, unknown> = {
+          [lastAction.field]: lastAction.oldValue,
+          updatedByUid: user.uid,
+          updatedByName: displayName,
+          updatedAt: serverTimestamp(),
+        };
+        if (lastAction.field === 'situacao') {
+          updates.statusUpdatedAt = lastAction.oldStatusUpdatedAt;
+        }
+        await updateDoc(doc(db, 'sheet_items', lastAction.itemId), updates);
+        showNotice(`Alteração em "${lastAction.produtoLabel}" desfeita.`);
+      }
+
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), lastAction]);
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        lastAction.type === 'delete'
+          ? OperationType.CREATE
+          : lastAction.type === 'create'
+            ? OperationType.DELETE
+            : OperationType.UPDATE,
+        `sheet_items/${lastAction.type === 'update' ? lastAction.itemId : lastAction.item.id}`
+      );
+    } finally {
+      historyBusyRef.current = false;
+    }
+  }, [user, canEdit, undoStack, showNotice]);
+
+  const redo = useCallback(async () => {
+    if (!user || !canEdit || !db || historyBusyRef.current) return;
+    const nextAction = redoStack[redoStack.length - 1];
+    if (!nextAction) return;
+
+    historyBusyRef.current = true;
+    const displayName = (user.displayName || user.email || 'Colaborador').slice(
+      0,
+      LIMITS.DISPLAY_NAME_MAX
+    );
+
+    try {
+      if (nextAction.type === 'create') {
+        const item = nextAction.item;
+        await setDoc(doc(db, 'sheet_items', item.id), {
+          rowOrder: item.rowOrder,
+          produto: item.produto.slice(0, LIMITS.PRODUTO_MAX),
+          situacao: item.situacao.slice(0, LIMITS.SITUACAO_MAX),
+          dataHora: item.dataHora.slice(0, LIMITS.DATA_HORA_MAX),
+          statusUpdatedAt: (item.statusUpdatedAt || '').slice(0, LIMITS.DATA_HORA_MAX),
+          material: item.material.slice(0, LIMITS.MATERIAL_MAX),
+          produtoPeca: item.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
+          tamanho: item.tamanho.slice(0, LIMITS.TAMANHO_MAX),
+          quantidade: item.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+          createdByUid: user.uid,
+          createdByName: (item.createdByName || displayName).slice(0, LIMITS.DISPLAY_NAME_MAX),
+          updatedByUid: user.uid,
+          updatedByName: displayName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showNotice(`Adição de "${item.produto}" refeita.`);
+      } else if (nextAction.type === 'delete') {
+        await deleteDoc(doc(db, 'sheet_items', nextAction.item.id));
+        showNotice(`Exclusão de "${nextAction.item.produto}" refeita.`, true);
+      } else {
+        const updates: Record<string, unknown> = {
+          [nextAction.field]: nextAction.newValue,
+          updatedByUid: user.uid,
+          updatedByName: displayName,
+          updatedAt: serverTimestamp(),
+        };
+        if (nextAction.field === 'situacao') {
+          updates.statusUpdatedAt = nextAction.newStatusUpdatedAt;
+        }
+        await updateDoc(doc(db, 'sheet_items', nextAction.itemId), updates);
+        showNotice(`Alteração em "${nextAction.produtoLabel}" refeita.`);
+      }
+
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), nextAction]);
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        nextAction.type === 'create'
+          ? OperationType.CREATE
+          : nextAction.type === 'delete'
+            ? OperationType.DELETE
+            : OperationType.UPDATE,
+        `sheet_items/${nextAction.type === 'update' ? nextAction.itemId : nextAction.item.id}`
+      );
+    } finally {
+      historyBusyRef.current = false;
+    }
+  }, [user, canEdit, redoStack, showNotice]);
 
   // 10. Configurable Lists CRUD (Material, Produto/peça, Tamanho, Situação)
   const saveLists = useCallback(
-    async (next: { materials: string[]; productTypes: string[]; sizes: string[]; statuses: string[] }) => {
+    async (next: {
+      materials: string[];
+      productTypes: string[];
+      sizes: string[];
+      statuses: string[];
+      statusColors: Record<string, string>;
+    }) => {
       if (!user || !canEdit || !db) return;
       const listsRef = doc(db, 'sheet_config', 'lists');
+      const trimmedColors: Record<string, string> = {};
+      for (const [key, val] of Object.entries(next.statusColors).slice(0, LIMITS.STATUSES_LIST_MAX)) {
+        if (/^#[0-9a-fA-F]{6}$/.test(val)) {
+          trimmedColors[key] = val;
+        }
+      }
       const payload = {
         materials: next.materials.slice(0, LIMITS.MATERIALS_LIST_MAX),
         productTypes: next.productTypes.slice(0, LIMITS.PRODUCT_TYPES_LIST_MAX),
         sizes: next.sizes.slice(0, LIMITS.SIZES_LIST_MAX),
         statuses: next.statuses.slice(0, LIMITS.STATUSES_LIST_MAX),
+        statusColors: trimmedColors,
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
       };
@@ -626,6 +877,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: lists.productTypes,
         sizes: lists.sizes,
         statuses: lists.statuses,
+        statusColors: lists.statusColors,
       });
     },
     [lists, saveLists]
@@ -638,6 +890,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: lists.productTypes,
         sizes: lists.sizes,
         statuses: lists.statuses,
+        statusColors: lists.statusColors,
       });
     },
     [lists, saveLists]
@@ -653,6 +906,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: [...lists.productTypes, clean],
         sizes: lists.sizes,
         statuses: lists.statuses,
+        statusColors: lists.statusColors,
       });
     },
     [lists, saveLists]
@@ -665,6 +919,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: lists.productTypes.filter((p) => p !== name),
         sizes: lists.sizes,
         statuses: lists.statuses,
+        statusColors: lists.statusColors,
       });
     },
     [lists, saveLists]
@@ -680,6 +935,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: lists.productTypes,
         sizes: [...lists.sizes, clean],
         statuses: lists.statuses,
+        statusColors: lists.statusColors,
       });
     },
     [lists, saveLists]
@@ -692,21 +948,48 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         productTypes: lists.productTypes,
         sizes: lists.sizes.filter((s) => s !== name),
         statuses: lists.statuses,
+        statusColors: lists.statusColors,
       });
     },
     [lists, saveLists]
   );
 
   const addStatusOption = useCallback(
-    async (name: string) => {
+    async (name: string, color?: string) => {
       const clean = name.trim().toUpperCase().slice(0, LIMITS.SITUACAO_MAX);
       if (!clean) return;
       if (lists.statuses.some((s) => s.toUpperCase() === clean)) return;
+      const validHex =
+        color && /^#[0-9a-fA-F]{6}$/.test(color)
+          ? color
+          : INITIAL_STATUS_COLORS[clean] || '#93c5fd';
       await saveLists({
         materials: lists.materials,
         productTypes: lists.productTypes,
         sizes: lists.sizes,
         statuses: [...lists.statuses, clean],
+        statusColors: {
+          ...lists.statusColors,
+          [clean]: validHex,
+        },
+      });
+    },
+    [lists, saveLists]
+  );
+
+  const updateStatusColor = useCallback(
+    async (name: string, color: string) => {
+      const clean = name.trim().toUpperCase();
+      if (!clean || !/^#[0-9a-fA-F]{6}$/.test(color)) return;
+      await saveLists({
+        materials: lists.materials,
+        productTypes: lists.productTypes,
+        sizes: lists.sizes,
+        statuses: lists.statuses,
+        statusColors: {
+          ...lists.statusColors,
+          [clean]: color,
+        },
       });
     },
     [lists, saveLists]
@@ -714,11 +997,15 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   const removeStatusOption = useCallback(
     async (name: string) => {
+      const nextColors = { ...lists.statusColors };
+      delete nextColors[name];
+      delete nextColors[name.toUpperCase()];
       await saveLists({
         materials: lists.materials,
         productTypes: lists.productTypes,
         sizes: lists.sizes,
         statuses: lists.statuses.filter((s) => s !== name),
+        statusColors: nextColors,
       });
     },
     [lists, saveLists]
@@ -829,7 +1116,14 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     addSizeOption,
     removeSizeOption,
     addStatusOption,
+    updateStatusColor,
     removeStatusOption,
+    canUndo: undoStack.length > 0,
+    canRedo: redoStack.length > 0,
+    undo,
+    redo,
+    historyNotice,
+    dismissHistoryNotice,
     upsertAccessGrant,
     removeAccessGrant,
     approveAccessRequest,
