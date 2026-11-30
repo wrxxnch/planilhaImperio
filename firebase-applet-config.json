@@ -1,12 +1,12 @@
 {
-  "projectId": "${FIREBASE_PROJECT_ID}",
-  "appId": "${FIREBASE_APP_ID}",
-  "apiKey": "${FIREBASE_API_KEY}",
-  "authDomain": "${FIREBASE_AUTH_DOMAIN}",
-  "firestoreDatabaseId": "${FIREBASE_FIRESTORE_DATABASE_ID}",
-  "storageBucket": "${FIREBASE_STORAGE_BUCKET}",
-  "messagingSenderId": "${FIREBASE_MESSAGING_SENDER_ID}",
-  "measurementId": "${FIREBASE_MEASUREMENT_ID}",
-  "oAuthClientId": "${FIREBASE_OAUTH_CLIENT_ID}",
-  "recaptchaSiteKey": "${FIREBASE_RECAPTCHA_SITE_KEY}"
+  "projectId": "snappy-cache-5f6jr",
+  "appId": "1:1011811279139:web:c3e2b7136f7cdbb72eec96",
+  "apiKey": "AIzaSyAGTL6naPkwbSwfgeGqtTQnAepGo-nFziQ",
+  "authDomain": "snappy-cache-5f6jr.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-ddc527c3-fbc2-4a85-aaab-1dd7f6125c68",
+  "storageBucket": "snappy-cache-5f6jr.firebasestorage.app",
+  "messagingSenderId": "1011811279139",
+  "measurementId": "",
+  "oAuthClientId": "1011811279139-1kfpmhp6khe5137fnomo6iipqvokg6pp.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }
