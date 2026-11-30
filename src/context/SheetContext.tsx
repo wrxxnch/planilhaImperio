@@ -37,6 +37,7 @@ import {
   INITIAL_MATERIALS,
   INITIAL_PRODUCT_TYPES,
   INITIAL_ROWS,
+  INITIAL_SIZES,
   INITIAL_STATUSES,
 } from '../data/seedData';
 
@@ -74,6 +75,8 @@ interface SheetContextValue {
   removeMaterialOption: (name: string) => Promise<void>;
   addProductTypeOption: (name: string) => Promise<void>;
   removeProductTypeOption: (name: string) => Promise<void>;
+  addSizeOption: (name: string) => Promise<void>;
+  removeSizeOption: (name: string) => Promise<void>;
   addStatusOption: (name: string) => Promise<void>;
   removeStatusOption: (name: string) => Promise<void>;
 
@@ -91,6 +94,7 @@ const SheetContext = createContext<SheetContextValue | null>(null);
 const DEFAULT_LISTS: SheetLists = {
   materials: INITIAL_MATERIALS,
   productTypes: INITIAL_PRODUCT_TYPES,
+  sizes: INITIAL_SIZES,
   statuses: INITIAL_STATUSES,
   updatedByUid: '',
 };
@@ -258,10 +262,11 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      const listsRef = doc(db, 'sheet_config', 'lists');
+      const listsRef = doc(firestore, 'sheet_config', 'lists');
       batch.set(listsRef, {
         materials: INITIAL_MATERIALS,
         productTypes: INITIAL_PRODUCT_TYPES,
+        sizes: INITIAL_SIZES,
         statuses: INITIAL_STATUSES,
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
@@ -309,11 +314,20 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       doc(firestore, 'sheet_config', 'lists'),
       (snap) => {
         if (snap.exists()) {
-          setLists(snap.data() as SheetLists);
+          const data = snap.data() as Partial<SheetLists>;
+          setLists({
+            materials: data.materials ?? INITIAL_MATERIALS,
+            productTypes: data.productTypes ?? INITIAL_PRODUCT_TYPES,
+            sizes: data.sizes ?? INITIAL_SIZES,
+            statuses: data.statuses ?? INITIAL_STATUSES,
+            updatedByUid: data.updatedByUid ?? '',
+            updatedAt: data.updatedAt,
+          });
         } else if (isAdmin && !autoSeededRef.current) {
           setLists({
             materials: INITIAL_MATERIALS,
             productTypes: INITIAL_PRODUCT_TYPES,
+            sizes: INITIAL_SIZES,
             statuses: INITIAL_STATUSES,
             updatedByUid: user.uid,
           });
@@ -575,14 +589,15 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     [user, canEdit]
   );
 
-  // 10. Configurable Lists CRUD (Material, Produto/peça, Situação)
+  // 10. Configurable Lists CRUD (Material, Produto/peça, Tamanho, Situação)
   const saveLists = useCallback(
-    async (next: { materials: string[]; productTypes: string[]; statuses: string[] }) => {
+    async (next: { materials: string[]; productTypes: string[]; sizes: string[]; statuses: string[] }) => {
       if (!user || !canEdit || !db) return;
       const listsRef = doc(db, 'sheet_config', 'lists');
       const payload = {
         materials: next.materials.slice(0, LIMITS.MATERIALS_LIST_MAX),
         productTypes: next.productTypes.slice(0, LIMITS.PRODUCT_TYPES_LIST_MAX),
+        sizes: next.sizes.slice(0, LIMITS.SIZES_LIST_MAX),
         statuses: next.statuses.slice(0, LIMITS.STATUSES_LIST_MAX),
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
@@ -609,6 +624,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await saveLists({
         materials: [...lists.materials, clean],
         productTypes: lists.productTypes,
+        sizes: lists.sizes,
         statuses: lists.statuses,
       });
     },
@@ -620,6 +636,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await saveLists({
         materials: lists.materials.filter((m) => m !== name),
         productTypes: lists.productTypes,
+        sizes: lists.sizes,
         statuses: lists.statuses,
       });
     },
@@ -634,6 +651,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await saveLists({
         materials: lists.materials,
         productTypes: [...lists.productTypes, clean],
+        sizes: lists.sizes,
         statuses: lists.statuses,
       });
     },
@@ -645,6 +663,34 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await saveLists({
         materials: lists.materials,
         productTypes: lists.productTypes.filter((p) => p !== name),
+        sizes: lists.sizes,
+        statuses: lists.statuses,
+      });
+    },
+    [lists, saveLists]
+  );
+
+  const addSizeOption = useCallback(
+    async (name: string) => {
+      const clean = name.trim().slice(0, LIMITS.TAMANHO_MAX);
+      if (!clean) return;
+      if (lists.sizes.some((s) => s.toLowerCase() === clean.toLowerCase())) return;
+      await saveLists({
+        materials: lists.materials,
+        productTypes: lists.productTypes,
+        sizes: [...lists.sizes, clean],
+        statuses: lists.statuses,
+      });
+    },
+    [lists, saveLists]
+  );
+
+  const removeSizeOption = useCallback(
+    async (name: string) => {
+      await saveLists({
+        materials: lists.materials,
+        productTypes: lists.productTypes,
+        sizes: lists.sizes.filter((s) => s !== name),
         statuses: lists.statuses,
       });
     },
@@ -659,6 +705,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await saveLists({
         materials: lists.materials,
         productTypes: lists.productTypes,
+        sizes: lists.sizes,
         statuses: [...lists.statuses, clean],
       });
     },
@@ -670,6 +717,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await saveLists({
         materials: lists.materials,
         productTypes: lists.productTypes,
+        sizes: lists.sizes,
         statuses: lists.statuses.filter((s) => s !== name),
       });
     },
@@ -778,6 +826,8 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     removeMaterialOption,
     addProductTypeOption,
     removeProductTypeOption,
+    addSizeOption,
+    removeSizeOption,
     addStatusOption,
     removeStatusOption,
     upsertAccessGrant,

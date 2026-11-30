@@ -98,7 +98,7 @@ function ListSection({
   );
 }
 
-export function ListsManagerView() {
+export function ListsEditorGrid() {
   const {
     lists,
     canEdit,
@@ -106,16 +106,70 @@ export function ListsManagerView() {
     removeMaterialOption,
     addProductTypeOption,
     removeProductTypeOption,
+    addSizeOption,
+    removeSizeOption,
     addStatusOption,
     removeStatusOption,
   } = useSheet();
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+      <ListSection
+        title="Produtos / Peças (Coluna E)"
+        description="Ex.: placa, stand, cooler, balão, totem..."
+        items={lists.productTypes}
+        placeholder="Novo produto ou peça..."
+        maxLength={LIMITS.PRODUTO_PECA_MAX}
+        canEdit={canEdit}
+        onAdd={addProductTypeOption}
+        onRemove={removeProductTypeOption}
+      />
+
+      <ListSection
+        title="Materiais (Coluna D)"
+        description="Ex.: NOVO(RCC), adesivo, lona, SANSUY..."
+        items={lists.materials}
+        placeholder="Novo material..."
+        maxLength={LIMITS.MATERIAL_MAX}
+        canEdit={canEdit}
+        onAdd={addMaterialOption}
+        onRemove={removeMaterialOption}
+      />
+
+      <ListSection
+        title="Tamanhos (Coluna F)"
+        description="Ex.: 3m, 4m, grande, pequeno..."
+        items={lists.sizes}
+        placeholder="Novo tamanho..."
+        maxLength={LIMITS.TAMANHO_MAX}
+        canEdit={canEdit}
+        onAdd={addSizeOption}
+        onRemove={removeSizeOption}
+      />
+
+      <ListSection
+        title="Situações (Coluna B)"
+        description="Ex.: OK, FAZENDO, TECPRINTER, AGUARDANDO..."
+        items={lists.statuses}
+        placeholder="Nova situação..."
+        maxLength={LIMITS.SITUACAO_MAX}
+        canEdit={canEdit}
+        onAdd={addStatusOption}
+        onRemove={removeStatusOption}
+      />
+    </div>
+  );
+}
+
+export function ListsManagerView() {
+  const { canEdit } = useSheet();
 
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-lg font-bold text-slate-900">
-            Listas de Produtos/Peças, Materiais e Situações
+            Listas de Produtos/Peças, Materiais, Tamanhos e Situações
           </h1>
           <p className="text-xs text-slate-600 mt-1">
             As opções adicionadas aqui ficam disponíveis imediatamente nos menus suspensos da planilha para todos os usuários.
@@ -128,40 +182,7 @@ export function ListsManagerView() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <ListSection
-          title="Produtos / Peças (Coluna E)"
-          description="Ex.: placa, stand, cooler, balão, totem..."
-          items={lists.productTypes}
-          placeholder="Novo produto ou peça..."
-          maxLength={LIMITS.PRODUTO_PECA_MAX}
-          canEdit={canEdit}
-          onAdd={addProductTypeOption}
-          onRemove={removeProductTypeOption}
-        />
-
-        <ListSection
-          title="Materiais (Coluna D)"
-          description="Ex.: NOVO(RCC), adesivo, lona, SANSUY..."
-          items={lists.materials}
-          placeholder="Novo material..."
-          maxLength={LIMITS.MATERIAL_MAX}
-          canEdit={canEdit}
-          onAdd={addMaterialOption}
-          onRemove={removeMaterialOption}
-        />
-
-        <ListSection
-          title="Situações (Coluna B)"
-          description="Ex.: OK, FAZENDO, TECPRINTER, AGUARDANDO..."
-          items={lists.statuses}
-          placeholder="Nova situação..."
-          maxLength={LIMITS.SITUACAO_MAX}
-          canEdit={canEdit}
-          onAdd={addStatusOption}
-          onRemove={removeStatusOption}
-        />
-      </div>
+      <ListsEditorGrid />
     </div>
   );
 }

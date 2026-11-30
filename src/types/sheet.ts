@@ -18,6 +18,7 @@ export const LIMITS = {
   QUANTIDADE_MAX: 60,
   MATERIALS_LIST_MAX: 150,
   PRODUCT_TYPES_LIST_MAX: 200,
+  SIZES_LIST_MAX: 100,
   STATUSES_LIST_MAX: 40,
 } as const;
 
@@ -63,6 +64,7 @@ export interface SheetItem {
 export interface SheetLists {
   materials: string[];
   productTypes: string[];
+  sizes: string[];
   statuses: string[];
   updatedByUid: string;
   updatedAt?: unknown;

@@ -20,19 +20,43 @@ import { LIMITS, type SheetItem } from '../types/sheet';
 import { AddItemModal } from './AddItemModal';
 
 interface InlineQuickOptionModalProps {
-  type: 'material' | 'productType' | null;
+  type: 'material' | 'productType' | 'size' | null;
   itemId: string | null;
   onClose: () => void;
 }
 
 function InlineQuickOptionModal({ type, itemId, onClose }: InlineQuickOptionModalProps) {
-  const { addMaterialOption, addProductTypeOption, updateSheetItemField } = useSheet();
+  const {
+    addMaterialOption,
+    addProductTypeOption,
+    addSizeOption,
+    updateSheetItemField,
+  } = useSheet();
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
 
   if (!type) return null;
 
-  const isMaterial = type === 'material';
+  const title =
+    type === 'material'
+      ? 'Adicionar novo material à lista'
+      : type === 'productType'
+        ? 'Adicionar novo produto/peça à lista'
+        : 'Adicionar novo tamanho à lista';
+
+  const placeholder =
+    type === 'material'
+      ? 'Ex.: Lona Brilho 440g'
+      : type === 'productType'
+        ? 'Ex.: banner roll-up'
+        : 'Ex.: 5m, médio';
+
+  const maxLength =
+    type === 'material'
+      ? LIMITS.MATERIAL_MAX
+      : type === 'productType'
+        ? LIMITS.PRODUTO_PECA_MAX
+        : LIMITS.TAMANHO_MAX;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,12 +64,15 @@ function InlineQuickOptionModal({ type, itemId, onClose }: InlineQuickOptionModa
     if (!clean || saving) return;
     setSaving(true);
     try {
-      if (isMaterial) {
+      if (type === 'material') {
         await addMaterialOption(clean);
         if (itemId) await updateSheetItemField(itemId, 'material', clean);
-      } else {
+      } else if (type === 'productType') {
         await addProductTypeOption(clean);
         if (itemId) await updateSheetItemField(itemId, 'produtoPeca', clean);
+      } else {
+        await addSizeOption(clean);
+        if (itemId) await updateSheetItemField(itemId, 'tamanho', clean);
       }
       setValue('');
       onClose();
@@ -62,9 +89,7 @@ function InlineQuickOptionModal({ type, itemId, onClose }: InlineQuickOptionModa
     >
       <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-lg p-5">
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-slate-900">
-            {isMaterial ? 'Adicionar novo material à lista' : 'Adicionar novo produto/peça à lista'}
-          </h3>
+          <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
           <button
             type="button"
             onClick={onClose}
@@ -78,10 +103,10 @@ function InlineQuickOptionModal({ type, itemId, onClose }: InlineQuickOptionModa
             type="text"
             autoFocus
             required
-            maxLength={isMaterial ? LIMITS.MATERIAL_MAX : LIMITS.PRODUTO_PECA_MAX}
+            maxLength={maxLength}
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder={isMaterial ? 'Ex.: Lona Brilho 440g' : 'Ex.: banner roll-up'}
+            placeholder={placeholder}
             className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
           />
           <div className="flex justify-end gap-2">
@@ -208,7 +233,7 @@ export function SpreadsheetGrid() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [quickOptionModal, setQuickOptionModal] = useState<{
-    type: 'material' | 'productType' | null;
+    type: 'material' | 'productType' | 'size' | null;
     itemId: string | null;
   }>({ type: null, itemId: null });
 
@@ -268,7 +293,7 @@ export function SpreadsheetGrid() {
 
   const handleSelectOption = (
     item: SheetItem,
-    field: 'material' | 'produtoPeca',
+    field: 'material' | 'produtoPeca' | 'tamanho',
     val: string
   ) => {
     if (val === '__add_new_material__') {
@@ -277,6 +302,10 @@ export function SpreadsheetGrid() {
     }
     if (val === '__add_new_product__') {
       setQuickOptionModal({ type: 'productType', itemId: item.id });
+      return;
+    }
+    if (val === '__add_new_size__') {
+      setQuickOptionModal({ type: 'size', itemId: item.id });
       return;
     }
     void updateSheetItemField(item.id, field, val);
@@ -493,6 +522,11 @@ export function SpreadsheetGrid() {
                       ? [item.produtoPeca, ...lists.productTypes]
                       : lists.productTypes;
 
+                  const sizeOptions =
+                    item.tamanho && !lists.sizes.includes(item.tamanho)
+                      ? [item.tamanho, ...lists.sizes]
+                      : lists.sizes;
+
                   const statusOptions =
                     item.situacao && !lists.statuses.includes(item.situacao)
                       ? [item.situacao, ...lists.statuses]
@@ -619,13 +653,31 @@ export function SpreadsheetGrid() {
 
                       {/* F · Tamanho */}
                       <td className="py-1 px-1.5 border-r border-slate-200">
-                        <EditableTextCell
-                          value={item.tamanho}
-                          canEdit={canEdit}
-                          maxLength={LIMITS.TAMANHO_MAX}
-                          onFocusRow={() => setActiveItemPresence(item.id)}
-                          onSave={(next) => void updateSheetItemField(item.id, 'tamanho', next)}
-                        />
+                        {canEdit ? (
+                          <select
+                            aria-label={`Tamanho de ${item.produto}`}
+                            value={item.tamanho}
+                            onFocus={() => setActiveItemPresence(item.id)}
+                            onChange={(e) =>
+                              handleSelectOption(item, 'tamanho', e.target.value)
+                            }
+                            className="w-full px-2 py-1 text-xs bg-transparent hover:bg-white/80 border border-transparent hover:border-slate-300 rounded focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer text-slate-900"
+                          >
+                            <option value="">—</option>
+                            {sizeOptions.map((sz) => (
+                              <option key={sz} value={sz}>
+                                {sz}
+                              </option>
+                            ))}
+                            <option value="__add_new_size__">
+                              + Adicionar tamanho à lista...
+                            </option>
+                          </select>
+                        ) : (
+                          <span className="px-2 py-1 block text-xs text-slate-800 truncate">
+                            {item.tamanho || '—'}
+                          </span>
+                        )}
                       </td>
 
                       {/* G · Quantidade + Increment button */}

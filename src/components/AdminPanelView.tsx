@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { RotateCcw, Trash2, UserPlus } from 'lucide-react';
+import { ListChecks, RotateCcw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import { useSheet } from '../context/SheetContext';
 import { ADMIN_EMAIL, LIMITS, type AccessRole } from '../types/sheet';
+import { ListsEditorGrid } from './ListsManagerView';
 
 const ROLE_OPTIONS: { value: AccessRole; label: string }[] = [
   { value: 'viewer', label: 'Visualizador' },
@@ -22,6 +23,7 @@ export function AdminPanelView() {
     seedInitialData,
   } = useSheet();
 
+  const [adminSection, setAdminSection] = useState<'permissions' | 'lists'>('permissions');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [role, setRole] = useState<AccessRole>('editor');
@@ -77,18 +79,45 @@ export function AdminPanelView() {
 
   return (
     <div className="space-y-6">
-      {/* Header summary */}
+      {/* Header summary & Admin Menu */}
       <div className="bg-white border border-slate-200 rounded-xl px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-lg font-bold text-slate-900">
-            Painel de Administração e Permissões
+            Painel de Administração
           </h1>
           <p className="text-xs text-slate-600 mt-1">
-            Gerencie em tempo real quem pode atuar como Visualizador, Editor ou Ambos (Editor + Visualizador).
+            Gerencie permissões de acesso (Visualizador, Editor ou Ambos) e edite as listas de Produtos, Materiais, Tamanhos e Situações.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setAdminSection('permissions')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                adminSection === 'permissions'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Permissões e Usuários
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminSection('lists')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                adminSection === 'lists'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              Editar Listas
+            </button>
+          </div>
+
           {seedSuccess && (
             <span className="text-xs font-medium text-emerald-700">
               Dados originais sincronizados
@@ -101,11 +130,15 @@ export function AdminPanelView() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            {seeding ? 'Restaurando...' : 'Restaurar dados base da planilha'}
+            {seeding ? 'Restaurando...' : 'Restaurar dados base'}
           </button>
         </div>
       </div>
 
+      {adminSection === 'lists' ? (
+        <ListsEditorGrid />
+      ) : (
+        <>
       {/* Add User Form */}
       <section className="bg-white border border-slate-200 rounded-xl p-6">
         <h2 className="text-sm font-semibold text-slate-900">
@@ -338,6 +371,8 @@ export function AdminPanelView() {
           </table>
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

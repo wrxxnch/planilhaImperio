@@ -186,7 +186,7 @@
     },
     "SheetLists": {
       "title": "SheetLists",
-      "description": "Configurable dropdown option lists for materials, product types, and statuses.",
+      "description": "Configurable dropdown option lists for materials, product types, sizes, and statuses.",
       "type": "object",
       "properties": {
         "materials": {
@@ -196,6 +196,10 @@
         "productTypes": {
           "type": "array",
           "description": "Available product/piece options"
+        },
+        "sizes": {
+          "type": "array",
+          "description": "Available size options"
         },
         "statuses": {
           "type": "array",
@@ -213,7 +217,7 @@
           "description": "Server timestamp of last update"
         }
       },
-      "required": ["materials", "productTypes", "statuses", "updatedByUid", "updatedAt"]
+      "required": ["materials", "productTypes", "sizes", "statuses", "updatedByUid", "updatedAt"]
     },
     "CollaboratorPresence": {
       "title": "CollaboratorPresence",

@@ -126,14 +126,17 @@ service cloud.firestore {
     }
 
     function isValidSheetLists(data) {
-      return data.keys().hasAll(['materials', 'productTypes', 'statuses', 'updatedByUid', 'updatedAt']) &&
-        data.keys().hasOnly(['materials', 'productTypes', 'statuses', 'updatedByUid', 'updatedAt']) &&
+      return data.keys().hasAll(['materials', 'productTypes', 'sizes', 'statuses', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['materials', 'productTypes', 'sizes', 'statuses', 'updatedByUid', 'updatedAt']) &&
         data.materials is list &&
         data.materials.size() <= 150 &&
         (data.materials.size() == 0 || (data.materials[0] is string && data.materials[0].size() <= 80)) &&
         data.productTypes is list &&
         data.productTypes.size() <= 200 &&
         (data.productTypes.size() == 0 || (data.productTypes[0] is string && data.productTypes[0].size() <= 80)) &&
+        data.sizes is list &&
+        data.sizes.size() <= 100 &&
+        (data.sizes.size() == 0 || (data.sizes[0] is string && data.sizes[0].size() <= 60)) &&
         data.statuses is list &&
         data.statuses.size() <= 40 &&
         (data.statuses.size() == 0 || (data.statuses[0] is string && data.statuses[0].size() <= 40)) &&
@@ -256,7 +259,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'materials', 'productTypes', 'statuses', 'updatedByUid', 'updatedAt'
+          'materials', 'productTypes', 'sizes', 'statuses', 'updatedByUid', 'updatedAt'
         ]) &&
         hasEditorAccess();
       allow delete: if isAdmin() && isValidId(configId);

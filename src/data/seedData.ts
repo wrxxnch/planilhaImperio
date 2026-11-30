@@ -46,6 +46,13 @@ export const INITIAL_PRODUCT_TYPES: string[] = [
   'chute ao gol',
 ];
 
+export const INITIAL_SIZES: string[] = [
+  '3m',
+  '4m',
+  'grande',
+  'pequeno',
+];
+
 export interface SeedRow {
   id: string;
   rowOrder: number;

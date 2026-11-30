@@ -21,9 +21,9 @@ export function HowToUseView() {
         'Ao alterar a situação de um item para OK ou FAZENDO, o sistema registra automaticamente o momento da atualização. A coluna C (Data/hora) preserva a data e hora de inclusão do item.',
     },
     {
-      topic: 'Listas de Produtos e Materiais',
+      topic: 'Listas de Produtos, Materiais e Tamanhos',
       detail:
-        'Editores e administradores podem adicionar novas opções de Material e Produto/peça diretamente pelo menu suspenso da célula ("+ Adicionar...") ou pela aba Listas.',
+        'Editores e administradores podem adicionar novas opções de Material, Produto/peça e Tamanho diretamente pelo menu suspenso da célula ("+ Adicionar..."), pela aba Listas ou no menu Admin > Editar Listas.',
     },
     {
       topic: 'Contador incremental (Coluna G)',
