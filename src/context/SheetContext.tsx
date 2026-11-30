@@ -13,7 +13,14 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  OperationType,
+} from '../lib/firebase';
 import {
   ADMIN_EMAIL,
   LIMITS,
@@ -111,6 +118,12 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 1. Auth listener
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthReady(true);
+      setRoleLoading(false);
+      setItemsLoading(false);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
@@ -134,7 +147,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 2. Role listener
   useEffect(() => {
-    if (!authReady || !user || !userEmail) {
+    if (!authReady || !user || !userEmail || !db) {
       return;
     }
 
@@ -187,7 +200,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 3. Auto-register access request when signed-in user has no grant yet
   useEffect(() => {
-    if (!authReady || !user || roleLoading || isAdmin) return;
+    if (!authReady || !user || roleLoading || isAdmin || !db) return;
     if (effectiveRole !== 'pending') return;
     if (!user.emailVerified || !userEmail) return;
     if (requestSentRef.current === user.uid) return;
@@ -219,12 +232,13 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 4. Seed initial data from Markdown (idempotent)
   const seedInitialData = useCallback(async () => {
-    if (!user) return;
+    if (!user || !db) return;
+    const firestore = db;
     const displayName = (user.displayName || user.email || 'Administrador').slice(0, LIMITS.DISPLAY_NAME_MAX);
     try {
-      const batch = writeBatch(db);
+      const batch = writeBatch(firestore);
       for (const row of INITIAL_ROWS) {
-        const itemRef = doc(db, 'sheet_items', row.id);
+        const itemRef = doc(firestore, 'sheet_items', row.id);
         batch.set(itemRef, {
           rowOrder: row.rowOrder,
           produto: row.produto.slice(0, LIMITS.PRODUTO_MAX),
@@ -261,13 +275,14 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 5. Real-time listeners for sheet_items, sheet_config/lists, presence
   useEffect(() => {
-    if (!authReady || !user || roleLoading || !canView) {
+    if (!authReady || !user || roleLoading || !canView || !db) {
       setItemsLoading(false);
       return;
     }
+    const firestore = db;
 
     setItemsLoading(true);
-    const itemsQuery = query(collection(db, 'sheet_items'), orderBy('rowOrder', 'asc'));
+    const itemsQuery = query(collection(firestore, 'sheet_items'), orderBy('rowOrder', 'asc'));
 
     const unsubItems = onSnapshot(
       itemsQuery,
@@ -291,7 +306,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     );
 
     const unsubLists = onSnapshot(
-      doc(db, 'sheet_config', 'lists'),
+      doc(firestore, 'sheet_config', 'lists'),
       (snap) => {
         if (snap.exists()) {
           setLists(snap.data() as SheetLists);
@@ -310,7 +325,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     );
 
     const unsubPresence = onSnapshot(
-      collection(db, 'presence'),
+      collection(firestore, 'presence'),
       (snap) => {
         const nowSec = Math.floor(Date.now() / 1000);
         const active: CollaboratorPresence[] = snap.docs
@@ -336,7 +351,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   // 6. Real-time presence heartbeat
   const publishPresence = useCallback(
     async (activeItemId: string) => {
-      if (!user || !canView) return;
+      if (!user || !canView || !db) return;
       const presenceRef = doc(db, 'presence', user.uid);
       const displayName = (user.displayName || user.email?.split('@')[0] || 'Usuário').slice(
         0,
@@ -357,21 +372,22 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    if (!authReady || !user || !canView) return;
+    if (!authReady || !user || !canView || !db) return;
+    const firestore = db;
     void publishPresence(activeItemRef.current);
     const interval = setInterval(() => {
       void publishPresence(activeItemRef.current);
     }, 25000);
 
     const handleBeforeUnload = () => {
-      void deleteDoc(doc(db, 'presence', user.uid)).catch(() => {});
+      void deleteDoc(doc(firestore, 'presence', user.uid)).catch(() => {});
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      void deleteDoc(doc(db, 'presence', user.uid)).catch(() => {});
+      void deleteDoc(doc(firestore, 'presence', user.uid)).catch(() => {});
     };
   }, [authReady, user, canView, publishPresence]);
 
@@ -385,7 +401,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 7. Admin listeners for access_grants & access_requests
   useEffect(() => {
-    if (!authReady || !user || !isAdmin) {
+    if (!authReady || !user || !isAdmin || !db) {
       setAccessGrants([]);
       setAccessRequests([]);
       return;
@@ -431,6 +447,10 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 8. Auth actions (Google ONLY)
   const signInWithGoogle = useCallback(async () => {
+    if (!auth) {
+      setAuthError('Configuração do Firebase incompleta.');
+      return;
+    }
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
@@ -443,16 +463,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
-    if (user) {
+    if (user && db) {
       await deleteDoc(doc(db, 'presence', user.uid)).catch(() => {});
     }
-    await signOut(auth);
+    if (auth) {
+      await signOut(auth);
+    }
   }, [user]);
 
   // 9. Sheet Item CRUD
   const addSheetItem = useCallback(
     async (produto: string, dataHora: string) => {
-      if (!user || !canEdit) return;
+      if (!user || !canEdit || !db) return;
       const cleanProduto = produto.trim().slice(0, LIMITS.PRODUTO_MAX);
       if (!cleanProduto) return;
 
@@ -496,7 +518,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       field: 'produto' | 'situacao' | 'dataHora' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
       value: string
     ) => {
-      if (!user || !canEdit) return;
+      if (!user || !canEdit || !db) return;
       const maxMap: Record<typeof field, number> = {
         produto: LIMITS.PRODUTO_MAX,
         situacao: LIMITS.SITUACAO_MAX,
@@ -543,7 +565,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   const deleteSheetItem = useCallback(
     async (itemId: string) => {
-      if (!user || !canEdit) return;
+      if (!user || !canEdit || !db) return;
       try {
         await deleteDoc(doc(db, 'sheet_items', itemId));
       } catch (error) {
@@ -556,7 +578,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   // 10. Configurable Lists CRUD (Material, Produto/peça, Situação)
   const saveLists = useCallback(
     async (next: { materials: string[]; productTypes: string[]; statuses: string[] }) => {
-      if (!user || !canEdit) return;
+      if (!user || !canEdit || !db) return;
       const listsRef = doc(db, 'sheet_config', 'lists');
       const payload = {
         materials: next.materials.slice(0, LIMITS.MATERIALS_LIST_MAX),
@@ -657,7 +679,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   // 11. Admin Access Control CRUD
   const upsertAccessGrant = useCallback(
     async (email: string, displayName: string, role: AccessRole) => {
-      if (!user || !isAdmin) return;
+      if (!user || !isAdmin || !db) return;
       const emailKey = email.trim().toLowerCase().slice(0, LIMITS.EMAIL_MAX);
       if (!emailKey || emailKey === ADMIN_EMAIL) return;
       const cleanName = (displayName.trim() || emailKey.split('@')[0]).slice(
@@ -693,7 +715,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   const removeAccessGrant = useCallback(
     async (emailKey: string) => {
-      if (!user || !isAdmin) return;
+      if (!user || !isAdmin || !db) return;
       try {
         await deleteDoc(doc(db, 'access_grants', emailKey));
       } catch (error) {
@@ -705,7 +727,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   const approveAccessRequest = useCallback(
     async (req: AccessRequest, role: AccessRole) => {
-      if (!user || !isAdmin) return;
+      if (!user || !isAdmin || !db) return;
       await upsertAccessGrant(req.email, req.displayName, role);
       try {
         await updateDoc(doc(db, 'access_requests', req.uid), {
@@ -720,7 +742,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   const dismissAccessRequest = useCallback(
     async (uid: string) => {
-      if (!user || !isAdmin) return;
+      if (!user || !isAdmin || !db) return;
       try {
         await deleteDoc(doc(db, 'access_requests', uid));
       } catch (error) {

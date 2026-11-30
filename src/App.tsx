@@ -7,6 +7,7 @@ import { SpreadsheetGrid } from './components/SpreadsheetGrid';
 import { ListsManagerView } from './components/ListsManagerView';
 import { AdminPanelView } from './components/AdminPanelView';
 import { HowToUseView } from './components/HowToUseView';
+import { isFirebaseConfigured, missingConfigFields } from './lib/firebase';
 import type { EffectiveRole } from './types/sheet';
 
 type TabKey = 'sheet' | 'lists' | 'guide' | 'admin';
@@ -41,6 +42,35 @@ function WorkspaceShell() {
   } = useSheet();
 
   const [activeTab, setActiveTab] = useState<TabKey>('sheet');
+
+  if (!isFirebaseConfigured) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-8">
+          <h1 className="text-lg font-bold text-slate-900">
+            Configuração do Firebase pendente
+          </h1>
+          <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+            Os campos abaixo ainda estão vazios ou com marcadores de exemplo no{' '}
+            <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">.env</code> e
+            no{' '}
+            <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">
+              firebase-applet-config.json
+            </code>
+            :
+          </p>
+          <p className="mt-3 text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            {missingConfigFields.join(', ')}
+          </p>
+          <p className="mt-3 text-xs text-slate-500 leading-relaxed">
+            Preencha as variáveis <code className="font-mono">VITE_FIREBASE_*</code> no arquivo{' '}
+            <code className="font-mono">.env</code> (e reinicie o servidor) para conectar ao seu
+            projeto Firebase.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (!authReady) {
     return (

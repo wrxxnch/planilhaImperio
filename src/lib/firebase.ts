@@ -1,12 +1,68 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import rawAppletConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+function isValidConfigValue(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('${') && trimmed.endsWith('}')) return false;
+  if (/^(SUA_|SEU_|MY_|YOUR_|REPLACE_)/i.test(trimmed)) return false;
+  return true;
+}
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+function pickValue(envVal: unknown, jsonVal: unknown): string {
+  if (isValidConfigValue(envVal)) return envVal.trim();
+  if (isValidConfigValue(jsonVal)) return jsonVal.trim();
+  return '';
+}
+
+const resolvedConfig = {
+  apiKey: pickValue(import.meta.env.VITE_FIREBASE_API_KEY, rawAppletConfig.apiKey),
+  authDomain: pickValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, rawAppletConfig.authDomain),
+  projectId: pickValue(import.meta.env.VITE_FIREBASE_PROJECT_ID, rawAppletConfig.projectId),
+  storageBucket: pickValue(
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+    rawAppletConfig.storageBucket
+  ),
+  messagingSenderId: pickValue(
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    rawAppletConfig.messagingSenderId
+  ),
+  appId: pickValue(import.meta.env.VITE_FIREBASE_APP_ID, rawAppletConfig.appId),
+  measurementId: pickValue(
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
+    rawAppletConfig.measurementId
+  ),
+};
+
+const firestoreDatabaseId = pickValue(
+  import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ??
+    import.meta.env.VITE_FIREBASE_DATABASE_ID,
+  rawAppletConfig.firestoreDatabaseId
+);
+
+export const missingConfigFields = (
+  ['apiKey', 'authDomain', 'projectId', 'appId'] as const
+).filter((key) => !resolvedConfig[key]);
+
+export const isFirebaseConfigured = missingConfigFields.length === 0;
+
+let app: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured) {
+  app = initializeApp(resolvedConfig);
+  dbInstance = firestoreDatabaseId
+    ? getFirestore(app, firestoreDatabaseId)
+    : getFirestore(app);
+  authInstance = getAuth(app);
+}
+
+export const db = dbInstance;
+export const auth = authInstance;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
@@ -47,13 +103,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -66,6 +122,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
