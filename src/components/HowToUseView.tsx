@@ -1,0 +1,103 @@
+export function HowToUseView() {
+  const topics = [
+    {
+      topic: 'Adicionar itens com janela flutuante',
+      detail:
+        'Clique no botão "Adicionar Item" na aba Planilha para informar o nome do produto e confirmar a data e hora atual (DD/MM/AAAA HH:MM:SS). O item entra na próxima linha da lista com situação vazia para preenchimento direto na tabela.',
+    },
+    {
+      topic: 'Edição direta na lista em tempo real',
+      detail:
+        'Clique em qualquer célula da tabela (Produto, Situação, Data/hora, Material, Produto/peça, Tamanho ou Quantidade) para editar. Todas as alterações são sincronizadas instantaneamente com todos os usuários conectados.',
+    },
+    {
+      topic: 'Status (Coluna B)',
+      detail:
+        'Escolha OK, FAZENDO, FEITO, TECPRINTER, AGUARDANDO, FALTANDO PARTE ou CANCELADO. As cores dos status são aplicadas automaticamente mantendo o texto legível.',
+    },
+    {
+      topic: 'Data e hora do status',
+      detail:
+        'Ao alterar a situação de um item para OK ou FAZENDO, o sistema registra automaticamente o momento da atualização. A coluna C (Data/hora) preserva a data e hora de inclusão do item.',
+    },
+    {
+      topic: 'Listas de Produtos e Materiais',
+      detail:
+        'Editores e administradores podem adicionar novas opções de Material e Produto/peça diretamente pelo menu suspenso da célula ("+ Adicionar...") ou pela aba Listas.',
+    },
+    {
+      topic: 'Contador incremental (Coluna G)',
+      detail:
+        'Para quantidades numéricas (ex.: 4) ou fracionadas (ex.: 31/100), clique no botão "+" ao lado do valor na coluna Quantidade para somar +1 rapidamente.',
+    },
+  ];
+
+  const colorRules = [
+    { label: 'OK', meaning: 'Item finalizado / aprovado', bg: 'bg-[#86efac] text-slate-950' },
+    { label: 'FAZENDO', meaning: 'Item em produção', bg: 'bg-[#fef08a] text-slate-950' },
+    { label: 'TECPRINTER', meaning: 'Em impressão', bg: 'bg-[#fbcfe8] text-slate-950' },
+    { label: 'AGUARDANDO', meaning: 'Aguardando material ou início', bg: 'bg-[#fed7aa] text-slate-950' },
+    { label: 'FALTANDO PARTE', meaning: 'Produção incompleta', bg: 'bg-[#fdba74] text-slate-950' },
+    { label: 'FEITO', meaning: 'Concluído (linha verde suave)', bg: 'bg-[#A9D18E] text-slate-950' },
+    { label: 'CANCELADO', meaning: 'Item cancelado', bg: 'bg-[#ef4444] text-white' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200">
+          <h1 className="text-lg font-bold text-slate-900">Como usar a planilha</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Guia adaptado da aba “Como usar” da planilha original Lista_de_Itens.xlsx.
+          </p>
+        </div>
+
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+              <th className="py-2.5 px-6 w-64">Tópico</th>
+              <th className="py-2.5 px-6">Instruções</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 text-xs">
+            {topics.map((row) => (
+              <tr key={row.topic}>
+                <td className="py-3.5 px-6 font-semibold text-slate-900 align-top">
+                  {row.topic}
+                </td>
+                <td className="py-3.5 px-6 text-slate-600 leading-relaxed">{row.detail}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Formatação condicional (Situação e idade do item)
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Regras visuais aplicadas automaticamente na coluna Situação, idade de itens sem status e idade pela Data/hora (0–10 dias verde, 10–20 dias amarelo, 20+ dias vermelho).
+          </p>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {colorRules.map((rule) => (
+            <div
+              key={rule.label}
+              className="border border-slate-200 rounded-lg p-3 flex flex-col justify-between gap-2"
+            >
+              <span
+                className={`inline-block px-2.5 py-1 text-xs font-semibold rounded w-fit ${rule.bg}`}
+              >
+                {rule.label}
+              </span>
+              <span className="text-xs text-slate-600">{rule.meaning}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}

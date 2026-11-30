@@ -1,0 +1,271 @@
+{
+  "entities": {
+    "AccessGrant": {
+      "title": "AccessGrant",
+      "description": "Role-based access control entry keyed by lowercase Google email.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Lowercase Google account email address",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display label or user name",
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "description": "Assigned role: viewer, editor, both, or revoked",
+          "enum": ["viewer", "editor", "both", "revoked"]
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "UID of the admin who granted or updated access",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when grant was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when grant was last updated"
+        }
+      },
+      "required": ["email", "displayName", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Pending access request submitted by a signed-in Google user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of requesting user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified Google account email",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google profile display name",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Google profile avatar URL",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "description": "Request status",
+          "enum": ["pending", "reviewed"]
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when access was requested"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "status", "requestedAt"]
+    },
+    "SheetItem": {
+      "title": "SheetItem",
+      "description": "A row in the shared production spreadsheet (columns A-G).",
+      "type": "object",
+      "properties": {
+        "rowOrder": {
+          "type": "number",
+          "description": "Numeric sort order corresponding to spreadsheet row position"
+        },
+        "produto": {
+          "type": "string",
+          "description": "Column A: Product/item name",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "situacao": {
+          "type": "string",
+          "description": "Column B: Status (OK, FAZENDO, TECPRINTER, CANCELADO, FALTANDO PARTE, AGUARDANDO, FEITO, or empty)",
+          "maxLength": 40
+        },
+        "dataHora": {
+          "type": "string",
+          "description": "Column C: Creation date/time formatted as DD/MM/AAAA HH:MM:SS",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "statusUpdatedAt": {
+          "type": "string",
+          "description": "Optional timestamp recorded when status switches to OK or FAZENDO",
+          "maxLength": 30
+        },
+        "material": {
+          "type": "string",
+          "description": "Column D: Material selection",
+          "maxLength": 80
+        },
+        "produtoPeca": {
+          "type": "string",
+          "description": "Column E: Product/piece type selection",
+          "maxLength": 80
+        },
+        "tamanho": {
+          "type": "string",
+          "description": "Column F: Size specification",
+          "maxLength": 60
+        },
+        "quantidade": {
+          "type": "string",
+          "description": "Column G: Quantity or fraction counter (e.g. 4, 31/100)",
+          "maxLength": 60
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of creator",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of creator",
+          "maxLength": 100
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of last editor",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Display name of last editor",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        }
+      },
+      "required": [
+        "rowOrder",
+        "produto",
+        "situacao",
+        "dataHora",
+        "statusUpdatedAt",
+        "material",
+        "produtoPeca",
+        "tamanho",
+        "quantidade",
+        "createdByUid",
+        "createdByName",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SheetLists": {
+      "title": "SheetLists",
+      "description": "Configurable dropdown option lists for materials, product types, and statuses.",
+      "type": "object",
+      "properties": {
+        "materials": {
+          "type": "array",
+          "description": "Available material options"
+        },
+        "productTypes": {
+          "type": "array",
+          "description": "Available product/piece options"
+        },
+        "statuses": {
+          "type": "array",
+          "description": "Available status options"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of last editor",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": ["materials", "productTypes", "statuses", "updatedByUid", "updatedAt"]
+    },
+    "CollaboratorPresence": {
+      "title": "CollaboratorPresence",
+      "description": "Real-time presence indicator without PII for active spreadsheet collaborators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "User UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name",
+          "maxLength": 100
+        },
+        "activeItemId": {
+          "type": "string",
+          "description": "Currently focused item ID or empty string",
+          "maxLength": 128
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last heartbeat"
+        }
+      },
+      "required": ["uid", "displayName", "activeItemId", "lastSeen"]
+    }
+  },
+  "firestore": {
+    "/access_grants/{emailKey}": {
+      "schema": { "$ref": "#/entities/AccessGrant" },
+      "description": "Role assignments managed by admin jeanpierreowner@gmail.com."
+    },
+    "/access_requests/{userId}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Self-registered access requests from signed-in Google accounts."
+    },
+    "/sheet_items/{itemId}": {
+      "schema": { "$ref": "#/entities/SheetItem" },
+      "description": "Shared spreadsheet items synced in real time across authorized users."
+    },
+    "/sheet_config/{configId}": {
+      "schema": { "$ref": "#/entities/SheetLists" },
+      "description": "Shared dropdown validation lists (materials, productTypes, statuses)."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/CollaboratorPresence" },
+      "description": "Active collaborator presence without PII."
+    }
+  }
+}

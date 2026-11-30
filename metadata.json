@@ -1,0 +1,6 @@
+{
+  "name": "Lista de Itens — Planilha Compartilhada",
+  "description": "Planilha colaborativa em tempo real com login exclusivo Google, controle de permissões (Editor, Visualizador, Ambos) e listas personalizadas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

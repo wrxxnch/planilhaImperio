@@ -1,0 +1,77 @@
+export type AccessRole = 'viewer' | 'editor' | 'both' | 'revoked';
+
+export type EffectiveRole = 'admin' | 'both' | 'editor' | 'viewer' | 'pending' | 'revoked';
+
+export const ADMIN_EMAIL = 'jeanpierreowner@gmail.com';
+
+// Volumetric bounds synchronized with firebase-blueprint.json & firestore.rules
+export const LIMITS = {
+  EMAIL_MAX: 128,
+  DISPLAY_NAME_MAX: 100,
+  PHOTO_URL_MAX: 500,
+  PRODUTO_MAX: 200,
+  SITUACAO_MAX: 40,
+  DATA_HORA_MAX: 30,
+  MATERIAL_MAX: 80,
+  PRODUTO_PECA_MAX: 80,
+  TAMANHO_MAX: 60,
+  QUANTIDADE_MAX: 60,
+  MATERIALS_LIST_MAX: 150,
+  PRODUCT_TYPES_LIST_MAX: 200,
+  STATUSES_LIST_MAX: 40,
+} as const;
+
+export interface AccessGrant {
+  id: string; // lowercase email
+  email: string;
+  displayName: string;
+  role: AccessRole;
+  addedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AccessRequest {
+  id: string; // uid
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  status: 'pending' | 'reviewed';
+  requestedAt?: unknown;
+}
+
+export interface SheetItem {
+  id: string;
+  rowOrder: number;
+  produto: string;
+  situacao: string;
+  dataHora: string;
+  statusUpdatedAt: string;
+  material: string;
+  produtoPeca: string;
+  tamanho: string;
+  quantidade: string;
+  createdByUid: string;
+  createdByName: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SheetLists {
+  materials: string[];
+  productTypes: string[];
+  statuses: string[];
+  updatedByUid: string;
+  updatedAt?: unknown;
+}
+
+export interface CollaboratorPresence {
+  id: string;
+  uid: string;
+  displayName: string;
+  activeItemId: string;
+  lastSeen?: { seconds: number; nanoseconds: number } | null;
+}
