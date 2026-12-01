@@ -160,7 +160,16 @@ export function getRowTintStyle(situacao: string, dataHora: string): string {
   return 'bg-white';
 }
 
-export function getDateAgeStyle(dataHora: string): string {
+export function getDateAgeStyle(dataHora: string, situacao: string = ''): string {
+  const status = situacao.trim().toUpperCase();
+  if (
+    status === 'OK' ||
+    status === 'FEITO' ||
+    status === 'TECPRINTER' ||
+    status === 'FEITO TECPRINTER'
+  ) {
+    return 'bg-[#92D050]/35 text-slate-900';
+  }
   const parsed = parsePtBrDateTime(dataHora);
   if (!parsed) return '';
   const diffDays = (Date.now() - parsed.getTime()) / (1000 * 60 * 60 * 24);
@@ -229,4 +238,147 @@ export function decrementQuantityValue(current: string): string {
     return String(Math.max(0, Number(trimmed) - 1));
   }
   return trimmed;
+}
+
+function evaluateArithmeticString(rawExpr: string): number | null {
+  const normalized = rawExpr
+    .replace(/,/g, '.')
+    .replace(/[xX×]/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/\s+/g, '');
+
+  if (!normalized || !/^[0-9.+\-*/()]+$/.test(normalized)) {
+    return null;
+  }
+
+  let pos = 0;
+
+  const parseExpression = (): number | null => {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < normalized.length && (normalized[pos] === '+' || normalized[pos] === '-')) {
+      const op = normalized[pos++];
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number | null => {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (pos < normalized.length && (normalized[pos] === '*' || normalized[pos] === '/')) {
+      const op = normalized[pos++];
+      const right = parseFactor();
+      if (right === null) return null;
+      if (op === '/') {
+        if (right === 0) return null;
+        left = left / right;
+      } else {
+        left = left * right;
+      }
+    }
+    return left;
+  };
+
+  const parseFactor = (): number | null => {
+    if (pos >= normalized.length) return null;
+    if (normalized[pos] === '+') {
+      pos++;
+      return parseFactor();
+    }
+    if (normalized[pos] === '-') {
+      pos++;
+      const val = parseFactor();
+      return val === null ? null : -val;
+    }
+    if (normalized[pos] === '(') {
+      pos++;
+      const inner = parseExpression();
+      if (inner === null || normalized[pos] !== ')') return null;
+      pos++;
+      return inner;
+    }
+    const start = pos;
+    let seenDot = false;
+    while (pos < normalized.length) {
+      const ch = normalized[pos];
+      if (ch >= '0' && ch <= '9') {
+        pos++;
+      } else if (ch === '.' && !seenDot) {
+        seenDot = true;
+        pos++;
+      } else {
+        break;
+      }
+    }
+    if (pos === start) return null;
+    const num = Number(normalized.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  };
+
+  const value = parseExpression();
+  if (value === null || pos !== normalized.length || !Number.isFinite(value)) {
+    return null;
+  }
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+export function evaluateQuantityExpression(rawInput: string, currentValue: string = ''): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+
+  const curTrimmed = currentValue.trim();
+  const hasExplicitEquals = trimmed.startsWith('=');
+  let expr = hasExplicitEquals ? trimmed.slice(1).trim() : trimmed;
+
+  // Handle fraction current values like "31/100" when user types "+10" or "31/100+10"
+  const curFrac = curTrimmed.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (!hasExplicitEquals && curFrac) {
+    if (/^[+\-*xX×/÷]/.test(expr)) {
+      const numVal = evaluateArithmeticString(`${curFrac[1]}${expr}`);
+      if (numVal !== null) {
+        return `${Math.max(0, Math.round(numVal))}/${curFrac[2]}`;
+      }
+    }
+    const fracExprMatch = expr.match(/^(\d+)\s*\/\s*(\d+)\s*([+\-*xX×].+)$/);
+    if (fracExprMatch) {
+      const numVal = evaluateArithmeticString(`${fracExprMatch[1]}${fracExprMatch[3]}`);
+      if (numVal !== null) {
+        return `${Math.max(0, Math.round(numVal))}/${fracExprMatch[2]}`;
+      }
+    }
+  }
+
+  // Preserve plain progress fractions like "0/2", "1/2", "31/100" when numerator < denominator unless prefixed with "="
+  if (!hasExplicitEquals) {
+    const plainFrac = expr.match(/^(\d+)\s*\/\s*(\d+)$/);
+    if (plainFrac && Number(plainFrac[1]) < Number(plainFrac[2])) {
+      return `${plainFrac[1]}/${plainFrac[2]}`;
+    }
+  }
+
+  // Support typing "quantidade+50" literally
+  const baseMatch = curTrimmed.match(/^-?\d+(?:[.,]\d+)?/);
+  const baseStr = curFrac ? curFrac[1] : baseMatch ? baseMatch[0].replace(',', '.') : '0';
+  if (/quantidade/i.test(expr)) {
+    expr = expr.replace(/quantidade/gi, baseStr);
+  }
+
+  // Support relative operator prefix like "+50", "-10", "*2", "x2", "/2"
+  if (!hasExplicitEquals && /^[+\-*xX×/÷]/.test(expr)) {
+    expr = `${baseStr}${expr}`;
+  }
+
+  const hasOperator = /[+\-*xX×/÷]/.test(expr);
+  if (!hasOperator && !hasExplicitEquals) {
+    return trimmed;
+  }
+
+  const computed = evaluateArithmeticString(expr);
+  if (computed === null) {
+    return trimmed;
+  }
+  return String(computed);
 }

@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   Download,
   Eye,
@@ -14,14 +17,55 @@ import {
 import { useSheet } from '../context/SheetContext';
 import {
   decrementQuantityValue,
+  evaluateQuantityExpression,
   getDateAgeStyle,
   getRowTintStyle,
   getStatusCellStyle,
   incrementQuantityValue,
+  parsePtBrDateTime,
   resolveStatusInlineStyle,
 } from '../data/seedData';
 import { LIMITS, type SheetItem } from '../types/sheet';
 import { AddItemModal } from './AddItemModal';
+
+type BulkField = 'situacao' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade' | 'produto';
+
+type DateFilterOption =
+  | 'ALL'
+  | 'TODAY'
+  | 'LAST_7'
+  | 'LAST_30'
+  | 'OLDER_10'
+  | 'OLDER_20'
+  | 'CUSTOM';
+
+type SortKey =
+  | 'rowOrder'
+  | 'date'
+  | 'produto'
+  | 'situacao'
+  | 'material'
+  | 'produtoPeca'
+  | 'tamanho'
+  | 'quantidade';
+
+type SortOption = `${SortKey}-${'asc' | 'desc'}`;
+
+function parseLocalDateInput(yyyyMmDd: string): number | null {
+  const match = yyyyMmDd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const [, y, m, d] = match;
+  return new Date(Number(y), Number(m) - 1, Number(d)).getTime();
+}
+
+function parseQuantityNumber(val: string): number | null {
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(\d+(?:[.,]\d+)?)/);
+  if (!match) return null;
+  const num = Number(match[1].replace(',', '.'));
+  return Number.isNaN(num) ? null : num;
+}
 
 interface InlineQuickOptionModalProps {
   type: 'material' | 'productType' | 'size' | null;
@@ -141,6 +185,8 @@ interface EditableCellProps {
   maxLength: number;
   placeholder?: string;
   mono?: boolean;
+  editHint?: string;
+  transformOnCommit?: (draft: string, current: string) => string;
   onFocusRow: () => void;
   onSave: (next: string) => void;
 }
@@ -151,6 +197,8 @@ function EditableTextCell({
   maxLength,
   placeholder = '—',
   mono = false,
+  editHint,
+  transformOnCommit,
   onFocusRow,
   onSave,
 }: EditableCellProps) {
@@ -166,8 +214,9 @@ function EditableTextCell({
 
   const commit = () => {
     setEditing(false);
-    if (draft !== value) {
-      onSave(draft);
+    const nextValue = transformOnCommit ? transformOnCommit(draft, value) : draft;
+    if (nextValue !== value) {
+      onSave(nextValue);
     }
   };
 
@@ -178,10 +227,12 @@ function EditableTextCell({
         autoFocus
         maxLength={maxLength}
         value={draft}
+        title={editHint}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
+            e.preventDefault();
             commit();
           } else if (e.key === 'Escape') {
             setDraft(value);
@@ -200,7 +251,7 @@ function EditableTextCell({
       type="button"
       onClick={startEdit}
       disabled={!canEdit}
-      title={canEdit ? 'Clique para editar' : undefined}
+      title={canEdit ? editHint || 'Clique para editar' : undefined}
       className={`w-full text-left px-2 py-1 rounded text-xs truncate block ${
         mono ? 'font-mono tabular-nums' : ''
       } ${
@@ -226,7 +277,9 @@ export function SpreadsheetGrid() {
     viewOnlyPreview,
     setViewOnlyPreview,
     updateSheetItemField,
+    batchUpdateSheetItemsField,
     deleteSheetItem,
+    batchDeleteSheetItems,
     setActiveItemPresence,
     canUndo,
     canRedo,
@@ -236,16 +289,47 @@ export function SpreadsheetGrid() {
     dismissHistoryNotice,
   } = useSheet();
 
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [materialFilter, setMaterialFilter] = useState<string>('ALL');
+  const [dateFilter, setDateFilter] = useState<DateFilterOption>('ALL');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState<SortOption>('rowOrder-asc');
+  const [showConditional, setShowConditional] = useState(true);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [quickOptionModal, setQuickOptionModal] = useState<{
+    type: 'material' | 'productType' | 'size' | null;
+    itemId: string | null;
+  }>({ type: null, itemId: null });
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkField, setBulkField] = useState<BulkField>('situacao');
+  const [bulkValue, setBulkValue] = useState('');
+  const [bulkApplying, setBulkApplying] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const anchorRowIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!canEdit) return;
+    if (!canEdit) {
+      setSelectedIds([]);
+      setConfirmBulkDelete(false);
+      return;
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target;
-      if (
+      const inTextInput =
         target instanceof HTMLElement &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      ) {
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if (e.key === 'Escape' && selectedIds.length > 0 && !inTextInput) {
+        setSelectedIds([]);
+        setConfirmBulkDelete(false);
         return;
       }
+
+      if (inTextInput) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
@@ -263,22 +347,43 @@ export function SpreadsheetGrid() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [canEdit, canUndo, canRedo, undo, redo]);
+  }, [canEdit, canUndo, canRedo, undo, redo, selectedIds.length]);
 
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [materialFilter, setMaterialFilter] = useState<string>('ALL');
-  const [showConditional, setShowConditional] = useState(true);
-  const [addModalOpen, setAddModalOpen] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [quickOptionModal, setQuickOptionModal] = useState<{
-    type: 'material' | 'productType' | 'size' | null;
-    itemId: string | null;
-  }>({ type: null, itemId: null });
+  const hasActiveFilters =
+    search.trim() !== '' ||
+    statusFilter !== 'ALL' ||
+    materialFilter !== 'ALL' ||
+    dateFilter !== 'ALL' ||
+    sortBy !== 'rowOrder-asc';
+
+  const resetFiltersAndSort = () => {
+    setSearch('');
+    setStatusFilter('ALL');
+    setMaterialFilter('ALL');
+    setDateFilter('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setSortBy('rowOrder-asc');
+  };
+
+  const toggleColumnSort = (key: SortKey, defaultDir: 'asc' | 'desc' = 'asc') => {
+    const [curKey, curDir] = sortBy.split('-') as [SortKey, 'asc' | 'desc'];
+    if (curKey === key) {
+      setSortBy(`${key}-${curDir === 'asc' ? 'desc' : 'asc'}`);
+    } else {
+      setSortBy(`${key}-${defaultDir}`);
+    }
+  };
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const endOfToday = startOfToday + 86400000 - 1;
+    const fromTs = dateFrom ? parseLocalDateInput(dateFrom) : null;
+    const toTs = dateTo ? parseLocalDateInput(dateTo) : null;
+
+    const filtered = items.filter((item) => {
       if (statusFilter === 'EMPTY' && item.situacao.trim() !== '') return false;
       if (statusFilter !== 'ALL' && statusFilter !== 'EMPTY' && item.situacao !== statusFilter) {
         return false;
@@ -286,6 +391,43 @@ export function SpreadsheetGrid() {
       if (materialFilter !== 'ALL' && item.material !== materialFilter) {
         return false;
       }
+
+      if (dateFilter !== 'ALL') {
+        const parsed = parsePtBrDateTime(item.dataHora);
+        if (!parsed) return false;
+        const itemDayStart = new Date(
+          parsed.getFullYear(),
+          parsed.getMonth(),
+          parsed.getDate()
+        ).getTime();
+
+        if (dateFilter === 'TODAY' && itemDayStart !== startOfToday) return false;
+        if (
+          dateFilter === 'LAST_7' &&
+          (itemDayStart < startOfToday - 6 * 86400000 || parsed.getTime() > endOfToday)
+        ) {
+          return false;
+        }
+        if (
+          dateFilter === 'LAST_30' &&
+          (itemDayStart < startOfToday - 29 * 86400000 || parsed.getTime() > endOfToday)
+        ) {
+          return false;
+        }
+        if (dateFilter === 'OLDER_10') {
+          const diffDays = (Date.now() - parsed.getTime()) / 86400000;
+          if (diffDays <= 10) return false;
+        }
+        if (dateFilter === 'OLDER_20') {
+          const diffDays = (Date.now() - parsed.getTime()) / 86400000;
+          if (diffDays <= 20) return false;
+        }
+        if (dateFilter === 'CUSTOM') {
+          if (fromTs !== null && itemDayStart < fromTs) return false;
+          if (toTs !== null && itemDayStart > toTs) return false;
+        }
+      }
+
       if (!q) return true;
       return (
         item.produto.toLowerCase().includes(q) ||
@@ -293,10 +435,179 @@ export function SpreadsheetGrid() {
         item.produtoPeca.toLowerCase().includes(q) ||
         item.situacao.toLowerCase().includes(q) ||
         item.tamanho.toLowerCase().includes(q) ||
-        item.quantidade.toLowerCase().includes(q)
+        item.quantidade.toLowerCase().includes(q) ||
+        item.dataHora.toLowerCase().includes(q)
       );
     });
-  }, [items, search, statusFilter, materialFilter]);
+
+    const [sortKey, sortDir] = sortBy.split('-') as [SortKey, 'asc' | 'desc'];
+    const dir = sortDir === 'asc' ? 1 : -1;
+
+    const cmpText = (aVal: string, bVal: string) => {
+      const a = aVal.trim();
+      const b = bVal.trim();
+      if (!a && !b) return 0;
+      if (!a) return 1;
+      if (!b) return -1;
+      return a.localeCompare(b, 'pt-BR', { sensitivity: 'base', numeric: true }) * dir;
+    };
+
+    return [...filtered].sort((a, b) => {
+      let result = 0;
+      switch (sortKey) {
+        case 'rowOrder':
+          result = (a.rowOrder - b.rowOrder) * dir;
+          break;
+        case 'date': {
+          const aTime = parsePtBrDateTime(a.dataHora)?.getTime() ?? null;
+          const bTime = parsePtBrDateTime(b.dataHora)?.getTime() ?? null;
+          if (aTime === null && bTime === null) result = 0;
+          else if (aTime === null) result = 1;
+          else if (bTime === null) result = -1;
+          else result = (aTime - bTime) * dir;
+          break;
+        }
+        case 'produto':
+          result = cmpText(a.produto, b.produto);
+          break;
+        case 'situacao':
+          result = cmpText(a.situacao, b.situacao);
+          break;
+        case 'material':
+          result = cmpText(a.material, b.material);
+          break;
+        case 'produtoPeca':
+          result = cmpText(a.produtoPeca, b.produtoPeca);
+          break;
+        case 'tamanho':
+          result = cmpText(a.tamanho, b.tamanho);
+          break;
+        case 'quantidade': {
+          const aQty = parseQuantityNumber(a.quantidade);
+          const bQty = parseQuantityNumber(b.quantidade);
+          if (aQty === null && bQty === null) result = cmpText(a.quantidade, b.quantidade);
+          else if (aQty === null) result = 1;
+          else if (bQty === null) result = -1;
+          else result = (aQty - bQty) * dir;
+          break;
+        }
+      }
+      if (result !== 0) return result;
+      return a.rowOrder - b.rowOrder;
+    });
+  }, [items, search, statusFilter, materialFilter, dateFilter, dateFrom, dateTo, sortBy]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const visibleSelectedCount = useMemo(
+    () => filteredItems.filter((item) => selectedSet.has(item.id)).length,
+    [filteredItems, selectedSet]
+  );
+
+  const handleMultiSelect = (
+    itemId: string,
+    field: BulkField | null,
+    isShift: boolean,
+    isCtrl: boolean,
+    toggleWithoutModifier = false
+  ) => {
+    if (!canEdit) return;
+    if (field) {
+      setBulkField(field);
+    }
+    setConfirmBulkDelete(false);
+
+    if (isShift) {
+      const anchorId = anchorRowIdRef.current || selectedIds[selectedIds.length - 1] || itemId;
+      const startIdx = filteredItems.findIndex((i) => i.id === anchorId);
+      const endIdx = filteredItems.findIndex((i) => i.id === itemId);
+      if (startIdx !== -1 && endIdx !== -1) {
+        const minIdx = Math.min(startIdx, endIdx);
+        const maxIdx = Math.max(startIdx, endIdx);
+        const rangeIds = filteredItems.slice(minIdx, maxIdx + 1).map((i) => i.id);
+        if (isCtrl) {
+          setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+        } else {
+          setSelectedIds(rangeIds);
+        }
+        return;
+      }
+    }
+
+    if (isCtrl || toggleWithoutModifier) {
+      anchorRowIdRef.current = itemId;
+      setSelectedIds((prev) =>
+        prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+      );
+      return;
+    }
+
+    anchorRowIdRef.current = itemId;
+    setSelectedIds([itemId]);
+  };
+
+  const handleCellMouseDownCapture = (
+    e: React.MouseEvent<HTMLElement>,
+    itemId: string,
+    field: BulkField
+  ) => {
+    if (!canEdit) return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleMultiSelect(itemId, field, e.shiftKey, e.ctrlKey || e.metaKey);
+    }
+  };
+
+  const handleCellClickCapture = (e: React.MouseEvent<HTMLElement>) => {
+    if (!canEdit) return;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const handleFocusRow = (itemId: string, field?: BulkField) => {
+    setActiveItemPresence(itemId);
+    anchorRowIdRef.current = itemId;
+    if (field && selectedIds.length === 0) {
+      setBulkField(field);
+    }
+  };
+
+  const handleToggleAllVisible = () => {
+    if (!canEdit || filteredItems.length === 0) return;
+    if (visibleSelectedCount === filteredItems.length) {
+      const visibleIds = new Set(filteredItems.map((i) => i.id));
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.has(id)));
+    } else {
+      const merged = new Set([...selectedIds, ...filteredItems.map((i) => i.id)]);
+      setSelectedIds(Array.from(merged));
+    }
+  };
+
+  const handleBulkApply = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!canEdit || selectedIds.length === 0 || bulkApplying) return;
+    if (bulkField === 'produto' && !bulkValue.trim()) return;
+    setBulkApplying(true);
+    try {
+      await batchUpdateSheetItemsField(selectedIds, bulkField, bulkValue);
+    } finally {
+      setBulkApplying(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (!canEdit || selectedIds.length === 0 || bulkApplying) return;
+    setBulkApplying(true);
+    try {
+      await batchDeleteSheetItems(selectedIds);
+      setSelectedIds([]);
+      setConfirmBulkDelete(false);
+    } finally {
+      setBulkApplying(false);
+    }
+  };
 
   const otherCollaborators = useMemo(
     () => presence.filter((p) => p.uid !== user?.uid),
@@ -395,124 +706,361 @@ export function SpreadsheetGrid() {
         </div>
       </div>
 
-      {/* Workspace Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
-          <div className="relative flex-1 max-w-xs min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar produto, material, peça..."
-              className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
+      {/* Sticky Hero Workspace Toolbar */}
+      <div className="sticky top-3 z-30 bg-white/95 backdrop-blur-md border border-slate-200 rounded-xl px-4 py-3 shadow-md shadow-slate-900/5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+            <div className="relative flex-1 max-w-xs min-w-[180px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar produto, material, peça..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
 
-          <select
-            aria-label="Filtrar por situação"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
-          >
-            <option value="ALL">Todas situações</option>
-            <option value="EMPTY">Sem situação</option>
-            {lists.statuses.map((st) => (
-              <option key={st} value={st}>
-                {st}
-              </option>
-            ))}
-          </select>
+            <select
+              aria-label="Filtrar por situação"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">Todas situações</option>
+              <option value="EMPTY">Sem situação</option>
+              {lists.statuses.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
 
-          <select
-            aria-label="Filtrar por material"
-            value={materialFilter}
-            onChange={(e) => setMaterialFilter(e.target.value)}
-            className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
-          >
-            <option value="ALL">Todos materiais</option>
-            {lists.materials.map((mat) => (
-              <option key={mat} value={mat}>
-                {mat}
-              </option>
-            ))}
-          </select>
+            <select
+              aria-label="Filtrar por material"
+              value={materialFilter}
+              onChange={(e) => setMaterialFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">Todos materiais</option>
+              {lists.materials.map((mat) => (
+                <option key={mat} value={mat}>
+                  {mat}
+                </option>
+              ))}
+            </select>
 
-          <button
-            type="button"
-            onClick={() => setShowConditional((v) => !v)}
-            className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              showConditional
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            {showConditional ? 'Cores da planilha: ON' : 'Cores da planilha: OFF'}
-          </button>
-        </div>
+            <select
+              aria-label="Filtrar por data"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value as DateFilterOption)}
+              className="px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">Todas as datas</option>
+              <option value="TODAY">Hoje</option>
+              <option value="LAST_7">Últimos 7 dias</option>
+              <option value="LAST_30">Últimos 30 dias</option>
+              <option value="OLDER_10">Mais de 10 dias</option>
+              <option value="OLDER_20">Mais de 20 dias</option>
+              <option value="CUSTOM">Período específico...</option>
+            </select>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {canSwitchPreviewMode && (
+            {dateFilter === 'CUSTOM' && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Data inicial"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <span className="text-xs text-slate-400">até</span>
+                <input
+                  type="date"
+                  aria-label="Data final"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className="px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+            )}
+
+            <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-0.5">
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <select
+                aria-label="Ordenar por"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="py-1 text-xs bg-transparent text-slate-700 focus:outline-none cursor-pointer"
+              >
+                <option value="rowOrder-asc">Ordenar: Linha (padrão)</option>
+                <option value="rowOrder-desc">Linha (decrescente)</option>
+                <option value="date-desc">Data: mais recentes</option>
+                <option value="date-asc">Data: mais antigas</option>
+                <option value="produto-asc">Produto (A–Z)</option>
+                <option value="produto-desc">Produto (Z–A)</option>
+                <option value="situacao-asc">Situação (A–Z)</option>
+                <option value="situacao-desc">Situação (Z–A)</option>
+                <option value="material-asc">Material (A–Z)</option>
+                <option value="produtoPeca-asc">Produto/peça (A–Z)</option>
+                <option value="tamanho-asc">Tamanho (A–Z)</option>
+                <option value="quantidade-desc">Quantidade (maior–menor)</option>
+                <option value="quantidade-asc">Quantidade (menor–maior)</option>
+              </select>
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFiltersAndSort}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Limpar filtros
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setViewOnlyPreview(!viewOnlyPreview)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                viewOnlyPreview
-                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+              onClick={() => setShowConditional((v) => !v)}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showConditional
+                  ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
-              title="Alternar entre edição e modo somente visualização"
             >
-              {viewOnlyPreview ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              {viewOnlyPreview ? 'Modo Visualizador ativo' : 'Modo Visualizador'}
+              {showConditional ? 'Cores: ON' : 'Cores: OFF'}
             </button>
-          )}
+          </div>
 
-          <button
-            type="button"
-            onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {canSwitchPreviewMode && (
+              <button
+                type="button"
+                onClick={() => setViewOnlyPreview(!viewOnlyPreview)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  viewOnlyPreview
+                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+                title="Alternar entre edição e modo somente visualização"
+              >
+                {viewOnlyPreview ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                {viewOnlyPreview ? 'Visualizador ativo' : 'Visualizador'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={exportCsv}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Exportar CSV
+            </button>
+
+            {canEdit && (
+              <>
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => void undo()}
+                    disabled={!canUndo}
+                    title="Desfazer última ação (Ctrl+Z)"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0 border-r border-slate-200"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    Desfazer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void redo()}
+                    disabled={!canRedo}
+                    title="Refazer ação desfeita (Ctrl+Y)"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Redo2 className="w-3.5 h-3.5" />
+                    Refazer
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                >
+                  <Plus className="w-4 h-4" />
+                  Adicionar Item
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Multi-selection Bulk Edit Bar (inside sticky hero) */}
+        {canEdit && selectedIds.length > 0 && (
+          <form
+            onSubmit={(e) => void handleBulkApply(e)}
+            className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5"
           >
-            <Download className="w-3.5 h-3.5" />
-            Exportar CSV
-          </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-blue-800 tabular-nums">
+                {selectedIds.length} {selectedIds.length === 1 ? 'selecionado' : 'selecionados'}
+              </span>
+              <span className="text-[11px] text-slate-500 hidden sm:inline">
+                (Shift ou Ctrl + clique para selecionar mais)
+              </span>
 
-          {canEdit && (
-            <>
-              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+              <select
+                aria-label="Coluna para edição em lote"
+                value={bulkField}
+                onChange={(e) => {
+                  setBulkField(e.target.value as BulkField);
+                  setBulkValue('');
+                }}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="situacao">Situação (Coluna B)</option>
+                <option value="material">Material (Coluna D)</option>
+                <option value="produtoPeca">Produto/peça (Coluna E)</option>
+                <option value="tamanho">Tamanho (Coluna F)</option>
+                <option value="quantidade">Quantidade (Coluna G)</option>
+                <option value="produto">Produto (Coluna A)</option>
+              </select>
+
+              {bulkField === 'situacao' && (
+                <select
+                  aria-label="Valor de situação em lote"
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[160px]"
+                >
+                  <option value="">— (Limpar situação)</option>
+                  {lists.statuses.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {bulkField === 'material' && (
+                <select
+                  aria-label="Valor de material em lote"
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[160px]"
+                >
+                  <option value="">— (Limpar material)</option>
+                  {lists.materials.map((mat) => (
+                    <option key={mat} value={mat}>
+                      {mat}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {bulkField === 'produtoPeca' && (
+                <select
+                  aria-label="Valor de produto/peça em lote"
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[160px]"
+                >
+                  <option value="">— (Limpar produto/peça)</option>
+                  {lists.productTypes.map((pt) => (
+                    <option key={pt} value={pt}>
+                      {pt}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {bulkField === 'tamanho' && (
+                <select
+                  aria-label="Valor de tamanho em lote"
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[140px]"
+                >
+                  <option value="">— (Limpar tamanho)</option>
+                  {lists.sizes.map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {(bulkField === 'quantidade' || bulkField === 'produto') && (
+                <input
+                  type="text"
+                  value={bulkValue}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                  maxLength={bulkField === 'quantidade' ? LIMITS.QUANTIDADE_MAX : LIMITS.PRODUTO_MAX}
+                  placeholder={
+                    bulkField === 'quantidade'
+                      ? 'Ex.: 10, +50, *2, 100/2'
+                      : 'Novo nome do produto...'
+                  }
+                  className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[180px]"
+                />
+              )}
+
+              <button
+                type="submit"
+                disabled={bulkApplying || (bulkField === 'produto' && !bulkValue.trim())}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {bulkApplying ? 'Aplicando...' : `Aplicar em ${selectedIds.length}`}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {confirmBulkDelete ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bulkApplying}
+                    onClick={() => void handleBulkDelete()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Confirmar exclusão ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => void undo()}
-                  disabled={!canUndo}
-                  title="Desfazer última ação (Ctrl+Z)"
-                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0 border-r border-slate-200"
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Undo2 className="w-3.5 h-3.5" />
-                  Desfazer
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Excluir selecionados
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void redo()}
-                  disabled={!canRedo}
-                  title="Refazer ação desfeita (Ctrl+Y)"
-                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Redo2 className="w-3.5 h-3.5" />
-                  Refazer
-                </button>
-              </div>
+              )}
 
               <button
                 type="button"
-                onClick={() => setAddModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                onClick={() => {
+                  setSelectedIds([]);
+                  setConfirmBulkDelete(false);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-4 h-4" />
-                Adicionar Item
+                <X className="w-3.5 h-3.5" />
+                Limpar seleção
               </button>
-            </>
-          )}
-        </div>
+            </div>
+          </form>
+        )}
       </div>
 
       {historyNotice && (
@@ -550,14 +1098,59 @@ export function SpreadsheetGrid() {
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                <th className="py-2.5 px-3 w-12 text-right font-mono border-r border-slate-200">#</th>
-                <th className="py-2.5 px-3 min-w-[220px] border-r border-slate-200">A · Produto</th>
-                <th className="py-2.5 px-3 w-40 border-r border-slate-200">B · Situação</th>
-                <th className="py-2.5 px-3 w-44 border-r border-slate-200">C · Data/hora</th>
-                <th className="py-2.5 px-3 min-w-[180px] border-r border-slate-200">D · Material</th>
-                <th className="py-2.5 px-3 min-w-[165px] border-r border-slate-200">E · Produto/peça</th>
-                <th className="py-2.5 px-3 w-28 border-r border-slate-200">F · Tamanho</th>
-                <th className="py-2.5 px-3 w-32 border-r border-slate-200">G · Quantidade</th>
+                {(
+                  [
+                    { key: 'rowOrder', label: '#', cls: 'w-16 text-right font-mono', def: 'asc' },
+                    { key: 'produto', label: 'A · Produto', cls: 'min-w-[220px]', def: 'asc' },
+                    { key: 'situacao', label: 'B · Situação', cls: 'w-40', def: 'asc' },
+                    { key: 'date', label: 'C · Data/hora', cls: 'w-44', def: 'desc' },
+                    { key: 'material', label: 'D · Material', cls: 'min-w-[180px]', def: 'asc' },
+                    { key: 'produtoPeca', label: 'E · Produto/peça', cls: 'min-w-[165px]', def: 'asc' },
+                    { key: 'tamanho', label: 'F · Tamanho', cls: 'w-28', def: 'asc' },
+                    { key: 'quantidade', label: 'G · Quantidade', cls: 'w-32', def: 'desc' },
+                  ] as const
+                ).map((col) => {
+                  const [activeKey, activeDir] = sortBy.split('-') as [SortKey, 'asc' | 'desc'];
+                  const isActive = activeKey === col.key;
+                  return (
+                    <th key={col.key} className={`py-2 px-3 border-r border-slate-200 ${col.cls}`}>
+                      <div
+                        className={`flex items-center gap-1.5 ${
+                          col.key === 'rowOrder' ? 'justify-between' : ''
+                        }`}
+                      >
+                        {col.key === 'rowOrder' && canEdit && (
+                          <input
+                            type="checkbox"
+                            aria-label="Selecionar todos os itens visíveis"
+                            checked={
+                              filteredItems.length > 0 &&
+                              visibleSelectedCount === filteredItems.length
+                            }
+                            onChange={handleToggleAllVisible}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer shrink-0"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleColumnSort(col.key, col.def)}
+                          title={`Ordenar por ${col.label}`}
+                          className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer select-none ${
+                            col.key === 'rowOrder' ? 'justify-end' : ''
+                          } ${isActive ? 'text-slate-900 font-bold' : ''}`}
+                        >
+                          <span>{col.label}</span>
+                          {isActive &&
+                            (activeDir === 'asc' ? (
+                              <ArrowUp className="w-3 h-3 text-blue-700 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-blue-700 shrink-0" />
+                            ))}
+                        </button>
+                      </div>
+                    </th>
+                  );
+                })}
                 <th className="py-2.5 px-3 min-w-[130px]">Edição</th>
               </tr>
             </thead>
@@ -593,19 +1186,29 @@ export function SpreadsheetGrid() {
                 </tr>
               ) : (
                 filteredItems.map((item) => {
-                  const rowTint = showConditional
-                    ? getRowTintStyle(item.situacao, item.dataHora)
-                    : 'bg-white';
+                  const isRowSelected = selectedSet.has(item.id);
+                  const rowTint = isRowSelected
+                    ? 'bg-blue-50/70'
+                    : showConditional
+                      ? getRowTintStyle(item.situacao, item.dataHora)
+                      : 'bg-white';
                   const statusStyle = showConditional
                     ? getStatusCellStyle(item.situacao)
                     : { bg: 'bg-white', text: 'text-slate-900', border: 'border-slate-200' };
                   const customStatusStyle = showConditional
                     ? resolveStatusInlineStyle(item.situacao, lists.statusColors)
                     : undefined;
-                  const dateStyle = showConditional ? getDateAgeStyle(item.dataHora) : '';
+                  const dateStyle = showConditional
+                    ? getDateAgeStyle(item.dataHora, item.situacao)
+                    : '';
                   const activePeers = otherCollaborators.filter(
                     (p) => p.activeItemId === item.id
                   );
+
+                  const cellSelRing = (field: BulkField) =>
+                    isRowSelected && bulkField === field
+                      ? 'ring-2 ring-inset ring-blue-600 bg-blue-100/50'
+                      : '';
 
                   // Ensure dropdowns still display legacy values even if removed from config
                   const materialOptions =
@@ -635,29 +1238,84 @@ export function SpreadsheetGrid() {
                         activePeers.length > 0 ? 'ring-1 ring-inset ring-blue-500' : ''
                       }`}
                     >
-                      {/* Row number */}
-                      <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500 border-r border-slate-200 select-none">
-                        {item.rowOrder}
+                      {/* Row number + Multi-select checkbox */}
+                      <td
+                        onClick={(e) => {
+                          if (!canEdit) return;
+                          if ((e.target as HTMLElement).tagName === 'INPUT') return;
+                          handleMultiSelect(
+                            item.id,
+                            null,
+                            e.shiftKey,
+                            e.ctrlKey || e.metaKey,
+                            true
+                          );
+                        }}
+                        className={`py-1.5 px-2.5 text-right font-mono tabular-nums border-r border-slate-200 select-none ${
+                          canEdit ? 'cursor-pointer' : ''
+                        } ${isRowSelected ? 'text-blue-800 font-semibold' : 'text-slate-500'}`}
+                        title={
+                          canEdit
+                            ? 'Clique para selecionar (Shift ou Ctrl para seleção múltipla)'
+                            : undefined
+                        }
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          {canEdit ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Selecionar linha ${item.rowOrder}`}
+                              checked={isRowSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                  handleMultiSelect(
+                                    item.id,
+                                    null,
+                                    e.shiftKey,
+                                    e.ctrlKey || e.metaKey
+                                  );
+                                }
+                              }}
+                              onChange={(e) => {
+                                if ((e.nativeEvent as MouseEvent).shiftKey) return;
+                                handleMultiSelect(item.id, null, false, false, true);
+                              }}
+                              className="w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer shrink-0"
+                            />
+                          ) : (
+                            <span />
+                          )}
+                          <span>{item.rowOrder}</span>
+                        </div>
                       </td>
 
                       {/* A · Produto */}
-                      <td className="py-1 px-1.5 border-r border-slate-200">
+                      <td
+                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'produto')}
+                        onClickCapture={handleCellClickCapture}
+                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('produto')}`}
+                      >
                         <EditableTextCell
                           value={item.produto}
                           canEdit={canEdit}
                           maxLength={LIMITS.PRODUTO_MAX}
-                          onFocusRow={() => setActiveItemPresence(item.id)}
+                          onFocusRow={() => handleFocusRow(item.id, 'produto')}
                           onSave={(next) => void updateSheetItemField(item.id, 'produto', next)}
                         />
                       </td>
 
                       {/* B · Situação */}
-                      <td className="py-1 px-1.5 border-r border-slate-200">
+                      <td
+                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'situacao')}
+                        onClickCapture={handleCellClickCapture}
+                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('situacao')}`}
+                      >
                         {canEdit ? (
                           <select
                             aria-label={`Situação de ${item.produto}`}
                             value={item.situacao}
-                            onFocus={() => setActiveItemPresence(item.id)}
+                            onFocus={() => handleFocusRow(item.id, 'situacao')}
                             onChange={(e) =>
                               void updateSheetItemField(item.id, 'situacao', e.target.value)
                             }
@@ -702,12 +1360,16 @@ export function SpreadsheetGrid() {
                       </td>
 
                       {/* D · Material */}
-                      <td className="py-1 px-1.5 border-r border-slate-200">
+                      <td
+                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'material')}
+                        onClickCapture={handleCellClickCapture}
+                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('material')}`}
+                      >
                         {canEdit ? (
                           <select
                             aria-label={`Material de ${item.produto}`}
                             value={item.material}
-                            onFocus={() => setActiveItemPresence(item.id)}
+                            onFocus={() => handleFocusRow(item.id, 'material')}
                             onChange={(e) => handleSelectOption(item, 'material', e.target.value)}
                             className="w-full px-2 py-1 text-xs bg-transparent hover:bg-white/80 border border-transparent hover:border-slate-300 rounded focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer text-slate-900"
                           >
@@ -729,12 +1391,18 @@ export function SpreadsheetGrid() {
                       </td>
 
                       {/* E · Produto/peça */}
-                      <td className="py-1 px-1.5 border-r border-slate-200">
+                      <td
+                        onMouseDownCapture={(e) =>
+                          handleCellMouseDownCapture(e, item.id, 'produtoPeca')
+                        }
+                        onClickCapture={handleCellClickCapture}
+                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('produtoPeca')}`}
+                      >
                         {canEdit ? (
                           <select
                             aria-label={`Produto/peça de ${item.produto}`}
                             value={item.produtoPeca}
-                            onFocus={() => setActiveItemPresence(item.id)}
+                            onFocus={() => handleFocusRow(item.id, 'produtoPeca')}
                             onChange={(e) =>
                               handleSelectOption(item, 'produtoPeca', e.target.value)
                             }
@@ -758,12 +1426,16 @@ export function SpreadsheetGrid() {
                       </td>
 
                       {/* F · Tamanho */}
-                      <td className="py-1 px-1.5 border-r border-slate-200">
+                      <td
+                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'tamanho')}
+                        onClickCapture={handleCellClickCapture}
+                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('tamanho')}`}
+                      >
                         {canEdit ? (
                           <select
                             aria-label={`Tamanho de ${item.produto}`}
                             value={item.tamanho}
-                            onFocus={() => setActiveItemPresence(item.id)}
+                            onFocus={() => handleFocusRow(item.id, 'tamanho')}
                             onChange={(e) =>
                               handleSelectOption(item, 'tamanho', e.target.value)
                             }
@@ -786,8 +1458,14 @@ export function SpreadsheetGrid() {
                         )}
                       </td>
 
-                      {/* G · Quantidade + Decrement / Increment buttons */}
-                      <td className="py-1 px-1.5 border-r border-slate-200">
+                      {/* G · Quantidade + Math expressions + Decrement / Increment buttons */}
+                      <td
+                        onMouseDownCapture={(e) =>
+                          handleCellMouseDownCapture(e, item.id, 'quantidade')
+                        }
+                        onClickCapture={handleCellClickCapture}
+                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('quantidade')}`}
+                      >
                         {(() => {
                           const qtyTrimmed = item.quantidade.trim();
                           const canStepQty =
@@ -806,7 +1484,9 @@ export function SpreadsheetGrid() {
                                   canEdit={canEdit}
                                   maxLength={LIMITS.QUANTIDADE_MAX}
                                   mono
-                                  onFocusRow={() => setActiveItemPresence(item.id)}
+                                  editHint="Suporta contas (+, -, *, x, /). Ex.: +50, 10*2, 10x2, 100/2 e Enter"
+                                  transformOnCommit={evaluateQuantityExpression}
+                                  onFocusRow={() => handleFocusRow(item.id, 'quantidade')}
                                   onSave={(next) =>
                                     void updateSheetItemField(item.id, 'quantidade', next)
                                   }

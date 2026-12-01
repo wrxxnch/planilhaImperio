@@ -26,9 +26,14 @@ export function HowToUseView() {
         'Editores e administradores podem adicionar novas opções de Material, Produto/peça e Tamanho diretamente pelo menu suspenso da célula ("+ Adicionar..."), pela aba Listas ou no menu Admin > Editar Listas.',
     },
     {
-      topic: 'Contadores de quantidade (Coluna G)',
+      topic: 'Contadores e contas na quantidade (Coluna G)',
       detail:
-        'Para quantidades numéricas (ex.: 4) ou fracionadas (ex.: 31/100), clique nos botões "-" e "+" ao lado do valor na coluna Quantidade para subtrair -1 ou somar +1 rapidamente.',
+        'Para quantidades numéricas ou fracionadas (ex.: 31/100), clique nos botões "-" e "+" ou edite a célula usando operações (+, -, *, x, /). Por exemplo, digite +50, 10*2, 10x2 ou 100/2 e pressione Enter para calcular.',
+    },
+    {
+      topic: 'Seleção múltipla com Shift e Ctrl',
+      detail:
+        'Segure Shift ou Ctrl e clique em várias células ou linhas (ou use as caixas na coluna #) para selecionar múltiplos itens e aplicar o mesmo valor de Situação, Material, Peça, Tamanho ou Quantidade de uma vez na barra fixa superior.',
     },
   ];
 
@@ -78,7 +83,7 @@ export function HowToUseView() {
             Formatação condicional (Situação e idade do item)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Regras visuais aplicadas automaticamente na coluna Situação, idade de itens sem status e idade pela Data/hora (0–10 dias verde, 10–20 dias amarelo, 20+ dias vermelho).
+            Regras visuais aplicadas automaticamente na coluna Situação, idade de itens sem status e idade pela Data/hora (0–10 dias verde, 10–20 dias amarelo, 20+ dias vermelho; itens com status OK, FEITO ou TECPRINTER mantêm a data verde).
           </p>
         </div>
 

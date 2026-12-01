@@ -33,6 +33,7 @@ import {
   type SheetLists,
 } from '../types/sheet';
 import {
+  evaluateQuantityExpression,
   formatPtBrDateTime,
   INITIAL_MATERIALS,
   INITIAL_PRODUCT_TYPES,
@@ -70,7 +71,13 @@ interface SheetContextValue {
     field: 'produto' | 'situacao' | 'dataHora' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
     value: string
   ) => Promise<void>;
+  batchUpdateSheetItemsField: (
+    itemIds: string[],
+    field: 'produto' | 'situacao' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
+    value: string
+  ) => Promise<void>;
   deleteSheetItem: (itemId: string) => Promise<void>;
+  batchDeleteSheetItems: (itemIds: string[]) => Promise<void>;
 
   addMaterialOption: (name: string) => Promise<void>;
   removeMaterialOption: (name: string) => Promise<void>;
@@ -107,6 +114,14 @@ type EditableSheetField =
   | 'tamanho'
   | 'quantidade';
 
+type BatchUpdateChange = {
+  itemId: string;
+  oldValue: string;
+  newValue: string;
+  oldStatusUpdatedAt: string;
+  newStatusUpdatedAt: string;
+};
+
 type HistoryAction =
   | { type: 'create'; item: SheetItem }
   | { type: 'delete'; item: SheetItem }
@@ -119,6 +134,15 @@ type HistoryAction =
       newValue: string;
       oldStatusUpdatedAt: string;
       newStatusUpdatedAt: string;
+    }
+  | {
+      type: 'batchUpdate';
+      field: EditableSheetField;
+      changes: BatchUpdateChange[];
+    }
+  | {
+      type: 'batchDelete';
+      items: SheetItem[];
     };
 
 const MAX_HISTORY = 40;
@@ -695,6 +719,112 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     [user, canEdit, items, pushHistory, showNotice]
   );
 
+  const batchUpdateSheetItemsField = useCallback(
+    async (
+      itemIds: string[],
+      field: 'produto' | 'situacao' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
+      value: string
+    ) => {
+      if (!user || !canEdit || !db || itemIds.length === 0) return;
+      const maxMap: Record<typeof field, number> = {
+        produto: LIMITS.PRODUTO_MAX,
+        situacao: LIMITS.SITUACAO_MAX,
+        material: LIMITS.MATERIAL_MAX,
+        produtoPeca: LIMITS.PRODUTO_PECA_MAX,
+        tamanho: LIMITS.TAMANHO_MAX,
+        quantidade: LIMITS.QUANTIDADE_MAX,
+      };
+      if (field === 'produto' && !value.trim()) return;
+
+      const displayName = (user.displayName || user.email || 'Colaborador').slice(
+        0,
+        LIMITS.DISPLAY_NAME_MAX
+      );
+      const uniqueIds = Array.from(new Set(itemIds));
+      const targetItems = uniqueIds
+        .map((id) => items.find((i) => i.id === id))
+        .filter((item): item is SheetItem => Boolean(item));
+
+      const changes: BatchUpdateChange[] = [];
+      for (const item of targetItems) {
+        const resolved =
+          field === 'quantidade'
+            ? evaluateQuantityExpression(value, item.quantidade).slice(0, maxMap[field])
+            : value.slice(0, maxMap[field]);
+        if (item[field] === resolved) continue;
+        let nextStatusUpdatedAt = item.statusUpdatedAt || '';
+        if (field === 'situacao') {
+          const upper = resolved.trim().toUpperCase();
+          nextStatusUpdatedAt = upper === 'OK' || upper === 'FAZENDO' ? formatPtBrDateTime() : '';
+        }
+        changes.push({
+          itemId: item.id,
+          oldValue: item[field],
+          newValue: resolved,
+          oldStatusUpdatedAt: item.statusUpdatedAt || '',
+          newStatusUpdatedAt: nextStatusUpdatedAt,
+        });
+      }
+
+      if (changes.length === 0) return;
+
+      try {
+        for (let i = 0; i < changes.length; i += 450) {
+          const chunk = changes.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const ch of chunk) {
+            const updates: Record<string, unknown> = {
+              [field]: ch.newValue,
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              updatedAt: serverTimestamp(),
+            };
+            if (field === 'situacao') {
+              updates.statusUpdatedAt = ch.newStatusUpdatedAt;
+            }
+            batch.update(doc(db, 'sheet_items', ch.itemId), updates);
+          }
+          await batch.commit();
+        }
+        pushHistory({ type: 'batchUpdate', field, changes });
+        showNotice(`${changes.length} ${changes.length === 1 ? 'item atualizado' : 'itens atualizados'} em lote.`);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, 'sheet_items');
+      }
+    },
+    [user, canEdit, items, pushHistory, showNotice]
+  );
+
+  const batchDeleteSheetItems = useCallback(
+    async (itemIds: string[]) => {
+      if (!user || !canEdit || !db || itemIds.length === 0) return;
+      const uniqueIds = Array.from(new Set(itemIds));
+      const targetItems = uniqueIds
+        .map((id) => items.find((i) => i.id === id))
+        .filter((item): item is SheetItem => Boolean(item));
+      if (targetItems.length === 0) return;
+
+      try {
+        for (let i = 0; i < targetItems.length; i += 450) {
+          const chunk = targetItems.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.delete(doc(db, 'sheet_items', item.id));
+          }
+          await batch.commit();
+        }
+        pushHistory({ type: 'batchDelete', items: targetItems });
+        showNotice(
+          `${targetItems.length} ${targetItems.length === 1 ? 'linha removida' : 'linhas removidas'}. Use Ctrl+Z para desfazer.`,
+          true
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, 'sheet_items');
+      }
+    },
+    [user, canEdit, items, pushHistory, showNotice]
+  );
+
   const undo = useCallback(async () => {
     if (!user || !canEdit || !db || historyBusyRef.current) return;
     const lastAction = undoStack[undoStack.length - 1];
@@ -730,7 +860,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         showNotice(`Linha "${item.produto}" restaurada.`);
-      } else {
+      } else if (lastAction.type === 'update') {
         const updates: Record<string, unknown> = {
           [lastAction.field]: lastAction.oldValue,
           updatedByUid: user.uid,
@@ -742,20 +872,69 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         }
         await updateDoc(doc(db, 'sheet_items', lastAction.itemId), updates);
         showNotice(`Alteração em "${lastAction.produtoLabel}" desfeita.`);
+      } else if (lastAction.type === 'batchUpdate') {
+        for (let i = 0; i < lastAction.changes.length; i += 450) {
+          const chunk = lastAction.changes.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const ch of chunk) {
+            const updates: Record<string, unknown> = {
+              [lastAction.field]: ch.oldValue,
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              updatedAt: serverTimestamp(),
+            };
+            if (lastAction.field === 'situacao') {
+              updates.statusUpdatedAt = ch.oldStatusUpdatedAt;
+            }
+            batch.update(doc(db, 'sheet_items', ch.itemId), updates);
+          }
+          await batch.commit();
+        }
+        showNotice(`Edição em lote de ${lastAction.changes.length} itens desfeita.`);
+      } else {
+        for (let i = 0; i < lastAction.items.length; i += 450) {
+          const chunk = lastAction.items.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.set(doc(db, 'sheet_items', item.id), {
+              rowOrder: item.rowOrder,
+              produto: item.produto.slice(0, LIMITS.PRODUTO_MAX),
+              situacao: item.situacao.slice(0, LIMITS.SITUACAO_MAX),
+              dataHora: item.dataHora.slice(0, LIMITS.DATA_HORA_MAX),
+              statusUpdatedAt: (item.statusUpdatedAt || '').slice(0, LIMITS.DATA_HORA_MAX),
+              material: item.material.slice(0, LIMITS.MATERIAL_MAX),
+              produtoPeca: item.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
+              tamanho: item.tamanho.slice(0, LIMITS.TAMANHO_MAX),
+              quantidade: item.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+              createdByUid: user.uid,
+              createdByName: (item.createdByName || displayName).slice(0, LIMITS.DISPLAY_NAME_MAX),
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        showNotice(`${lastAction.items.length} linhas restauradas.`);
       }
 
       setUndoStack((prev) => prev.slice(0, -1));
       setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), lastAction]);
     } catch (error) {
-      handleFirestoreError(
-        error,
-        lastAction.type === 'delete'
+      const op =
+        lastAction.type === 'delete' || lastAction.type === 'batchDelete'
           ? OperationType.CREATE
           : lastAction.type === 'create'
             ? OperationType.DELETE
-            : OperationType.UPDATE,
-        `sheet_items/${lastAction.type === 'update' ? lastAction.itemId : lastAction.item.id}`
-      );
+            : OperationType.UPDATE;
+      const targetPath =
+        lastAction.type === 'update'
+          ? `sheet_items/${lastAction.itemId}`
+          : lastAction.type === 'batchUpdate' || lastAction.type === 'batchDelete'
+            ? 'sheet_items'
+            : `sheet_items/${lastAction.item.id}`;
+      handleFirestoreError(error, op, targetPath);
     } finally {
       historyBusyRef.current = false;
     }
@@ -796,7 +975,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       } else if (nextAction.type === 'delete') {
         await deleteDoc(doc(db, 'sheet_items', nextAction.item.id));
         showNotice(`Exclusão de "${nextAction.item.produto}" refeita.`, true);
-      } else {
+      } else if (nextAction.type === 'update') {
         const updates: Record<string, unknown> = {
           [nextAction.field]: nextAction.newValue,
           updatedByUid: user.uid,
@@ -808,20 +987,53 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         }
         await updateDoc(doc(db, 'sheet_items', nextAction.itemId), updates);
         showNotice(`Alteração em "${nextAction.produtoLabel}" refeita.`);
+      } else if (nextAction.type === 'batchUpdate') {
+        for (let i = 0; i < nextAction.changes.length; i += 450) {
+          const chunk = nextAction.changes.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const ch of chunk) {
+            const updates: Record<string, unknown> = {
+              [nextAction.field]: ch.newValue,
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              updatedAt: serverTimestamp(),
+            };
+            if (nextAction.field === 'situacao') {
+              updates.statusUpdatedAt = ch.newStatusUpdatedAt;
+            }
+            batch.update(doc(db, 'sheet_items', ch.itemId), updates);
+          }
+          await batch.commit();
+        }
+        showNotice(`Edição em lote de ${nextAction.changes.length} itens refeita.`);
+      } else {
+        for (let i = 0; i < nextAction.items.length; i += 450) {
+          const chunk = nextAction.items.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.delete(doc(db, 'sheet_items', item.id));
+          }
+          await batch.commit();
+        }
+        showNotice(`${nextAction.items.length} linhas removidas novamente.`, true);
       }
 
       setRedoStack((prev) => prev.slice(0, -1));
       setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), nextAction]);
     } catch (error) {
-      handleFirestoreError(
-        error,
+      const op =
         nextAction.type === 'create'
           ? OperationType.CREATE
-          : nextAction.type === 'delete'
+          : nextAction.type === 'delete' || nextAction.type === 'batchDelete'
             ? OperationType.DELETE
-            : OperationType.UPDATE,
-        `sheet_items/${nextAction.type === 'update' ? nextAction.itemId : nextAction.item.id}`
-      );
+            : OperationType.UPDATE;
+      const targetPath =
+        nextAction.type === 'update'
+          ? `sheet_items/${nextAction.itemId}`
+          : nextAction.type === 'batchUpdate' || nextAction.type === 'batchDelete'
+            ? 'sheet_items'
+            : `sheet_items/${nextAction.item.id}`;
+      handleFirestoreError(error, op, targetPath);
     } finally {
       historyBusyRef.current = false;
     }
@@ -1108,7 +1320,9 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     accessRequests,
     addSheetItem,
     updateSheetItemField,
+    batchUpdateSheetItemsField,
     deleteSheetItem,
+    batchDeleteSheetItems,
     addMaterialOption,
     removeMaterialOption,
     addProductTypeOption,
