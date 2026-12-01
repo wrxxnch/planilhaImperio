@@ -104,7 +104,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'rowOrder', 'produto', 'situacao', 'dataHora', 'statusUpdatedAt',
-          'material', 'produtoPeca', 'tamanho', 'quantidade',
+          'material', 'produtoPeca', 'tamanho', 'quantidade', 'observacao',
           'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
           'createdAt', 'updatedAt'
         ]) &&
@@ -117,6 +117,36 @@ service cloud.firestore {
         data.produtoPeca is string && data.produtoPeca.size() <= 80 &&
         data.tamanho is string && data.tamanho.size() <= 60 &&
         data.quantidade is string && data.quantidade.size() <= 60 &&
+        (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 500)) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdByName is string && data.createdByName.size() <= 100 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByName is string && data.updatedByName.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotepadBlock(data) {
+      return data.keys().hasAll([
+          'title', 'content', 'color', 'pinned',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'content', 'color', 'pinned', 'linkedItemId',
+          'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() <= 120 &&
+        data.content is string && data.content.size() <= 5000 &&
+        (data.title.size() > 0 || data.content.size() > 0) &&
+        data.color is string && data.color in ['slate', 'amber', 'blue', 'emerald', 'rose'] &&
+        data.pinned is bool &&
+        (!('linkedItemId' in data) || (
+          data.linkedItemId is string &&
+          data.linkedItemId.size() <= 128 &&
+          (data.linkedItemId == '' || isValidId(data.linkedItemId))
+        )) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.createdByName is string && data.createdByName.size() <= 100 &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
@@ -236,11 +266,40 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'rowOrder', 'produto', 'situacao', 'dataHora', 'statusUpdatedAt',
-          'material', 'produtoPeca', 'tamanho', 'quantidade',
+          'material', 'produtoPeca', 'tamanho', 'quantidade', 'observacao',
           'updatedByUid', 'updatedByName', 'updatedAt'
         ]) &&
         hasEditorAccess();
       allow delete: if isValidId(itemId) && hasEditorAccess();
+    }
+
+    // 3b. Shared Standalone Notepad Blocks (Blocos de Notas)
+    match /notepad_blocks/{noteId} {
+      allow get: if isValidId(noteId) && hasViewerAccess();
+      allow list: if isAdmin() || hasViewerAccess();
+      allow create: if isEmailVerified() &&
+        isValidId(noteId) &&
+        isValidNotepadBlock(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        hasEditorAccess() &&
+        (!('linkedItemId' in incoming()) || incoming().linkedItemId == '' || exists(/databases/$(database)/documents/sheet_items/$(incoming().linkedItemId)));
+      allow update: if isEmailVerified() &&
+        isValidId(noteId) &&
+        isValidNotepadBlock(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'content', 'color', 'pinned', 'linkedItemId',
+          'updatedByUid', 'updatedByName', 'updatedAt'
+        ]) &&
+        hasEditorAccess();
+      allow delete: if isValidId(noteId) && hasEditorAccess();
     }
 
     // 4. Shared Dropdown Lists (Materials, Product/Piece Types, Statuses)

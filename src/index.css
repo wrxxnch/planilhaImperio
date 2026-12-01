@@ -21,3 +21,22 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes sheet-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-sheet-marquee {
+  display: inline-flex;
+  width: max-content;
+  animation: sheet-marquee 12s linear infinite;
+}
+
+.group:hover .animate-sheet-marquee {
+  animation-play-state: paused;
+}

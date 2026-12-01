@@ -133,6 +133,11 @@
           "description": "Column G: Quantity or fraction counter (e.g. 4, 31/100)",
           "maxLength": 60
         },
+        "observacao": {
+          "type": "string",
+          "description": "Column H: Optional observation/notes on the item",
+          "maxLength": 500
+        },
         "createdByUid": {
           "type": "string",
           "description": "UID of creator",
@@ -176,6 +181,82 @@
         "produtoPeca",
         "tamanho",
         "quantidade",
+        "createdByUid",
+        "createdByName",
+        "updatedByUid",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotepadBlock": {
+      "title": "NotepadBlock",
+      "description": "Shared standalone note block in the Blocos de Notas tab, separate from spreadsheet rows.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Note block title",
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "description": "Note block body text",
+          "maxLength": 5000
+        },
+        "color": {
+          "type": "string",
+          "description": "Color preset key for visual organization",
+          "enum": ["slate", "amber", "blue", "emerald", "rose"]
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the note is pinned to the top"
+        },
+        "linkedItemId": {
+          "type": "string",
+          "description": "Optional SheetItem document ID linked to this note",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of creator",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of creator",
+          "maxLength": 100
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of last editor",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedByName": {
+          "type": "string",
+          "description": "Display name of last editor",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "content",
+        "color",
+        "pinned",
         "createdByUid",
         "createdByName",
         "updatedByUid",
@@ -266,6 +347,10 @@
     "/sheet_items/{itemId}": {
       "schema": { "$ref": "#/entities/SheetItem" },
       "description": "Shared spreadsheet items synced in real time across authorized users."
+    },
+    "/notepad_blocks/{noteId}": {
+      "schema": { "$ref": "#/entities/NotepadBlock" },
+      "description": "Standalone shared notepad blocks synced in real time across authorized users."
     },
     "/sheet_config/{configId}": {
       "schema": { "$ref": "#/entities/SheetLists" },

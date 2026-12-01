@@ -16,11 +16,19 @@ export const LIMITS = {
   PRODUTO_PECA_MAX: 80,
   TAMANHO_MAX: 60,
   QUANTIDADE_MAX: 60,
+  OBSERVACAO_MAX: 500,
+  NOTE_TITLE_MAX: 120,
+  NOTE_CONTENT_MAX: 5000,
+  LINKED_ITEM_ID_MAX: 128,
   MATERIALS_LIST_MAX: 150,
   PRODUCT_TYPES_LIST_MAX: 200,
   SIZES_LIST_MAX: 100,
   STATUSES_LIST_MAX: 40,
 } as const;
+
+export type TextDisplayMode = 'wrap' | 'marquee';
+
+export type NotepadColor = 'slate' | 'amber' | 'blue' | 'emerald' | 'rose';
 
 export interface AccessGrant {
   id: string; // lowercase email
@@ -53,12 +61,28 @@ export interface SheetItem {
   produtoPeca: string;
   tamanho: string;
   quantidade: string;
+  observacao: string;
   createdByUid: string;
   createdByName: string;
   updatedByUid: string;
   updatedByName: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface NotepadBlock {
+  id: string;
+  title: string;
+  content: string;
+  color: NotepadColor;
+  pinned: boolean;
+  linkedItemId?: string;
+  createdByUid: string;
+  createdByName: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt?: unknown;
+  updatedAt?: { seconds: number; nanoseconds: number } | unknown;
 }
 
 export interface SheetLists {

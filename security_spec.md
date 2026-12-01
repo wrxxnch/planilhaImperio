@@ -4,11 +4,11 @@
 1. **Strict Google Auth + Verified Email**: Unauthenticated users and users with `email_verified == false` cannot read or write any collection.
 2. **Root Admin Supremacy**: Only `jeanpierreowner@gmail.com` (verified) can grant, modify, or revoke roles in `/access_grants/{emailKey}` and read all `/access_requests`.
 3. **Role Enforcement**:
-   - `viewer`: Can read `/sheet_items`, `/sheet_config`, `/presence`, and own `/access_grants/{emailKey}`. Cannot write to `/sheet_items` or `/sheet_config`.
-   - `editor` or `both`: Can read and create/update/delete `/sheet_items` and update `/sheet_config/lists`. Cannot modify `/access_grants`.
-   - `revoked` or no grant: Cannot read or write `/sheet_items`, `/sheet_config`, or `/presence`. Can only submit/read own `/access_requests/{uid}` and read own `/access_grants/{emailKey}`.
+   - `viewer`: Can read `/sheet_items`, `/notepad_blocks`, `/sheet_config`, `/presence`, and own `/access_grants/{emailKey}`. Cannot write to `/sheet_items`, `/notepad_blocks`, or `/sheet_config`.
+   - `editor` or `both`: Can read and create/update/delete `/sheet_items` (including `observacao`) and `/notepad_blocks`, and update `/sheet_config/lists`. Cannot modify `/access_grants`.
+   - `revoked` or no grant: Cannot read or write `/sheet_items`, `/notepad_blocks`, `/sheet_config`, or `/presence`. Can only submit/read own `/access_requests/{uid}` and read own `/access_grants/{emailKey}`.
 4. **PII Isolation**: Emails in `/access_grants` and `/access_requests` are readable ONLY by the owning user or the Admin. `/presence` stores zero PII (no emails).
-5. **Immutable Audit & Server Timestamps**: `createdAt`, `createdByUid` on `/sheet_items` are immutable after creation; `createdAt` and `updatedAt` must equal `request.time`.
+5. **Immutable Audit & Server Timestamps**: `createdAt`, `createdByUid`, `createdByName` on `/sheet_items` and `/notepad_blocks` are immutable after creation; `createdAt` and `updatedAt` must equal `request.time`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Read**: Anonymous client attempts `getDocs(collection(db, 'sheet_items'))` -> `PERMISSION_DENIED`.

@@ -13,7 +13,7 @@ export function HowToUseView() {
     {
       topic: 'Status e cores personalizadas (Coluna B)',
       detail:
-        'Escolha OK, FAZENDO, FEITO, TECPRINTER, AGUARDANDO, FALTANDO PARTE, CANCELADO ou novas situações criadas no painel Admin > Editar Listas com seletor de cores.',
+        'Escolha OK, FAZENDO, FEITO, TECPRINTER, AGUARDANDO, FALTANDO PARTE, CANCELADO ou novas situações criadas no painel Admin > Editar Listas com seletor de cores. O contador "Em produção" contabiliza FAZENDO, TECPRINTER e FALTANDO PARTE.',
     },
     {
       topic: 'Data e hora do status',
@@ -28,12 +28,17 @@ export function HowToUseView() {
     {
       topic: 'Contadores e contas na quantidade (Coluna G)',
       detail:
-        'Para quantidades numéricas ou fracionadas (ex.: 31/100), clique nos botões "-" e "+" ou edite a célula usando operações (+, -, *, x, /). Por exemplo, digite +50, 10*2, 10x2 ou 100/2 e pressione Enter para calcular.',
+        'Para quantidades numéricas ou fracionadas (ex.: 31/100), clique nos botões "-" e "+" ou edite a célula usando operações (+, -, *, x). Por exemplo, digite +50, 10*2 ou 10x2 e pressione Enter para calcular.',
     },
     {
       topic: 'Seleção múltipla com Shift e Ctrl',
       detail:
         'Segure Shift ou Ctrl e clique em várias células ou linhas (ou use as caixas na coluna #) para selecionar múltiplos itens e aplicar o mesmo valor de Situação, Material, Peça, Tamanho ou Quantidade de uma vez na barra fixa superior.',
+    },
+    {
+      topic: 'Anotações e preferência de nome longo',
+      detail:
+        'Clique no botão pequeno de anotação na linha do item para criar um bloco em "Blocos de Notas" com data/hora e nome do item/produto. Itens que possuem anotação exibem um alfinete amarelo ao lado do nome: clique nele para ir direto à anotação, e use "Ir para item #... na lista" no bloco de notas para voltar ao item na planilha. Em "Nome longo", cada usuário escolhe localmente entre Quebra de linha ou Rolante (marquee).',
     },
   ];
 

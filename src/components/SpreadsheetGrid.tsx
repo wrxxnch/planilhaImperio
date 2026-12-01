@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,9 +7,11 @@ import {
   Download,
   Eye,
   EyeOff,
+  Pin,
   Plus,
   Redo2,
   Search,
+  StickyNote,
   Trash2,
   Undo2,
   X,
@@ -25,10 +27,17 @@ import {
   parsePtBrDateTime,
   resolveStatusInlineStyle,
 } from '../data/seedData';
-import { LIMITS, type SheetItem } from '../types/sheet';
+import { resolveLinkedItemForNote } from '../lib/noteLinks';
+import { LIMITS, type NotepadBlock, type SheetItem, type TextDisplayMode } from '../types/sheet';
 import { AddItemModal } from './AddItemModal';
 
-type BulkField = 'situacao' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade' | 'produto';
+type BulkField =
+  | 'situacao'
+  | 'material'
+  | 'produtoPeca'
+  | 'tamanho'
+  | 'quantidade'
+  | 'produto';
 
 type DateFilterOption =
   | 'ALL'
@@ -186,6 +195,7 @@ interface EditableCellProps {
   placeholder?: string;
   mono?: boolean;
   editHint?: string;
+  displayMode?: TextDisplayMode | 'truncate';
   transformOnCommit?: (draft: string, current: string) => string;
   onFocusRow: () => void;
   onSave: (next: string) => void;
@@ -198,12 +208,37 @@ function EditableTextCell({
   placeholder = '—',
   mono = false,
   editHint,
+  displayMode = 'truncate',
   transformOnCommit,
   onFocusRow,
   onSave,
 }: EditableCellProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const measureRef = useRef<HTMLSpanElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (displayMode !== 'marquee' || editing) {
+      setIsOverflowing(false);
+      return;
+    }
+
+    const checkOverflow = () => {
+      const btn = buttonRef.current;
+      const measure = measureRef.current;
+      if (!btn || !measure) return;
+      // Subtract horizontal padding (px-2 = 16px)
+      setIsOverflowing(measure.offsetWidth > btn.clientWidth - 16);
+    };
+
+    checkOverflow();
+    if (typeof ResizeObserver === 'undefined' || !buttonRef.current) return;
+    const observer = new ResizeObserver(checkOverflow);
+    observer.observe(buttonRef.current);
+    return () => observer.disconnect();
+  }, [value, displayMode, editing]);
 
   const startEdit = () => {
     if (!canEdit) return;
@@ -246,13 +281,17 @@ function EditableTextCell({
     );
   }
 
+  const label = value || placeholder;
+  const hoverTitle = canEdit ? editHint || (value ? `${value} (clique para editar)` : 'Clique para editar') : value || undefined;
+
   return (
     <button
+      ref={buttonRef}
       type="button"
       onClick={startEdit}
       disabled={!canEdit}
-      title={canEdit ? editHint || 'Clique para editar' : undefined}
-      className={`w-full text-left px-2 py-1 rounded text-xs truncate block ${
+      title={hoverTitle}
+      className={`group relative w-full text-left px-2 py-1 rounded text-xs block overflow-hidden ${
         mono ? 'font-mono tabular-nums' : ''
       } ${
         canEdit
@@ -260,22 +299,60 @@ function EditableTextCell({
           : 'cursor-default'
       } ${value ? 'text-slate-900' : 'text-slate-400'}`}
     >
-      {value || placeholder}
+      {displayMode === 'marquee' && (
+        <span
+          ref={measureRef}
+          aria-hidden="true"
+          className="invisible absolute left-2 top-1 whitespace-nowrap pointer-events-none"
+        >
+          {label}
+        </span>
+      )}
+
+      {displayMode === 'wrap' ? (
+        <span className="whitespace-normal break-words leading-snug block">{label}</span>
+      ) : displayMode === 'marquee' && isOverflowing ? (
+        <span className="block overflow-hidden w-full">
+          <span className="animate-sheet-marquee">
+            <span className="pr-8 whitespace-nowrap">{label}</span>
+            <span className="pr-8 whitespace-nowrap" aria-hidden="true">
+              {label}
+            </span>
+          </span>
+        </span>
+      ) : (
+        <span className="truncate block">{label}</span>
+      )}
     </button>
   );
 }
 
-export function SpreadsheetGrid() {
+interface SpreadsheetGridProps {
+  onCreateItemNote?: (item: SheetItem) => void | Promise<void>;
+  onOpenNote?: (noteId: string) => void;
+  targetItemId?: string | null;
+  onClearTargetItem?: () => void;
+}
+
+export function SpreadsheetGrid({
+  onCreateItemNote,
+  onOpenNote,
+  targetItemId,
+  onClearTargetItem,
+}: SpreadsheetGridProps) {
   const {
     user,
     items,
     itemsLoading,
+    notes,
     lists,
     presence,
     canEdit,
     effectiveRole,
     viewOnlyPreview,
     setViewOnlyPreview,
+    textDisplayMode,
+    setTextDisplayMode,
     updateSheetItemField,
     batchUpdateSheetItemsField,
     deleteSheetItem,
@@ -298,6 +375,8 @@ export function SpreadsheetGrid() {
   const [showConditional, setShowConditional] = useState(true);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [creatingNoteId, setCreatingNoteId] = useState<string | null>(null);
+  const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
   const [quickOptionModal, setQuickOptionModal] = useState<{
     type: 'material' | 'productType' | 'size' | null;
     itemId: string | null;
@@ -493,6 +572,48 @@ export function SpreadsheetGrid() {
     });
   }, [items, search, statusFilter, materialFilter, dateFilter, dateFrom, dateTo, sortBy]);
 
+  const notesByItemId = useMemo(() => {
+    const map = new Map<string, NotepadBlock[]>();
+    for (const note of notes) {
+      const linked = resolveLinkedItemForNote(note, items);
+      if (!linked) continue;
+      const existingList = map.get(linked.id);
+      if (existingList) existingList.push(note);
+      else map.set(linked.id, [note]);
+    }
+    return map;
+  }, [notes, items]);
+
+  useEffect(() => {
+    if (!targetItemId || itemsLoading) return;
+    const exists = items.some((i) => i.id === targetItemId);
+    if (!exists) {
+      onClearTargetItem?.();
+      return;
+    }
+    const isVisible = filteredItems.some((i) => i.id === targetItemId);
+    if (!isVisible) {
+      resetFiltersAndSort();
+      return;
+    }
+    onClearTargetItem?.();
+    setHighlightedItemId(targetItemId);
+    requestAnimationFrame(() => {
+      document.getElementById(`sheet-row-${targetItemId}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    });
+  }, [targetItemId, itemsLoading, items, filteredItems, onClearTargetItem]);
+
+  useEffect(() => {
+    if (!highlightedItemId) return;
+    const timer = window.setTimeout(() => {
+      setHighlightedItemId(null);
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [highlightedItemId]);
+
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const visibleSelectedCount = useMemo(
     () => filteredItems.filter((item) => selectedSet.has(item.id)).length,
@@ -598,7 +719,16 @@ export function SpreadsheetGrid() {
   );
 
   const exportCsv = () => {
-    const headers = ['Linha', 'Produto', 'Situação', 'Data/hora', 'Material', 'Produto/peça', 'Tamanho', 'Quantidade'];
+    const headers = [
+      'Linha',
+      'Produto',
+      'Situação',
+      'Data/hora',
+      'Material',
+      'Produto/peça',
+      'Tamanho',
+      'Quantidade',
+    ];
     const escapeCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
     const rows = filteredItems.map((item) =>
       [
@@ -653,7 +783,7 @@ export function SpreadsheetGrid() {
     for (const item of items) {
       const s = item.situacao.trim().toUpperCase();
       if (s === 'OK' || s === 'FEITO') ok += 1;
-      else if (s === 'FAZENDO' || s === 'TECPRINTER') fazendo += 1;
+      else if (s === 'FAZENDO' || s === 'TECPRINTER' || s === 'FALTANDO PARTE') fazendo += 1;
       else if (s === 'AGUARDANDO' || s === '') aguardando += 1;
     }
     return { total: items.length, ok, fazendo, aguardando };
@@ -813,6 +943,38 @@ export function SpreadsheetGrid() {
             >
               {showConditional ? 'Cores: ON' : 'Cores: OFF'}
             </button>
+
+            {/* Client-side per-user preference: Breakline vs Marquee rolling-text */}
+            <div
+              className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0"
+              title="Preferência local do seu usuário para nomes longos: quebra de linha ou texto rolante"
+            >
+              <span className="px-2 py-1.5 text-[11px] font-medium text-slate-500 bg-slate-50 border-r border-slate-200 whitespace-nowrap">
+                Nome longo:
+              </span>
+              <button
+                type="button"
+                onClick={() => setTextDisplayMode('wrap')}
+                className={`px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap border-r border-slate-200 ${
+                  textDisplayMode === 'wrap'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Quebra
+              </button>
+              <button
+                type="button"
+                onClick={() => setTextDisplayMode('marquee')}
+                className={`px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  textDisplayMode === 'marquee'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Rolante
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -979,10 +1141,12 @@ export function SpreadsheetGrid() {
                   type="text"
                   value={bulkValue}
                   onChange={(e) => setBulkValue(e.target.value)}
-                  maxLength={bulkField === 'quantidade' ? LIMITS.QUANTIDADE_MAX : LIMITS.PRODUTO_MAX}
+                  maxLength={
+                    bulkField === 'quantidade' ? LIMITS.QUANTIDADE_MAX : LIMITS.PRODUTO_MAX
+                  }
                   placeholder={
                     bulkField === 'quantidade'
-                      ? 'Ex.: 10, +50, *2, 100/2'
+                      ? 'Ex.: 10, +50, *2, x2'
                       : 'Novo nome do produto...'
                   }
                   className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[180px]"
@@ -1051,11 +1215,11 @@ export function SpreadsheetGrid() {
                 {(
                   [
                     { key: 'rowOrder', label: '#', cls: 'w-16 text-right font-mono', def: 'asc' },
-                    { key: 'produto', label: 'A · Produto', cls: 'min-w-[220px]', def: 'asc' },
+                    { key: 'produto', label: 'A · Produto', cls: 'w-[240px] min-w-[200px] max-w-[280px]', def: 'asc' },
                     { key: 'situacao', label: 'B · Situação', cls: 'w-40', def: 'asc' },
                     { key: 'date', label: 'C · Data/hora', cls: 'w-44', def: 'desc' },
-                    { key: 'material', label: 'D · Material', cls: 'min-w-[180px]', def: 'asc' },
-                    { key: 'produtoPeca', label: 'E · Produto/peça', cls: 'min-w-[165px]', def: 'asc' },
+                    { key: 'material', label: 'D · Material', cls: 'min-w-[175px]', def: 'asc' },
+                    { key: 'produtoPeca', label: 'E · Produto/peça', cls: 'min-w-[160px]', def: 'asc' },
                     { key: 'tamanho', label: 'F · Tamanho', cls: 'w-28', def: 'asc' },
                     { key: 'quantidade', label: 'G · Quantidade', cls: 'w-32', def: 'desc' },
                   ] as const
@@ -1101,7 +1265,7 @@ export function SpreadsheetGrid() {
                     </th>
                   );
                 })}
-                <th className="py-2.5 px-3 min-w-[130px]">Edição</th>
+                <th className="py-2.5 px-3 min-w-[140px]">Edição</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs">
@@ -1181,11 +1345,19 @@ export function SpreadsheetGrid() {
                       ? [item.situacao, ...lists.statuses]
                       : lists.statuses;
 
+                  const linkedNotes = notesByItemId.get(item.id) ?? [];
+                  const isHighlightedRow = highlightedItemId === item.id;
+
                   return (
                     <tr
                       key={item.id}
+                      id={`sheet-row-${item.id}`}
                       className={`${rowTint} hover:bg-slate-100/70 transition-colors ${
-                        activePeers.length > 0 ? 'ring-1 ring-inset ring-blue-500' : ''
+                        isHighlightedRow
+                          ? 'ring-2 ring-inset ring-amber-400 bg-amber-100/70'
+                          : activePeers.length > 0
+                            ? 'ring-1 ring-inset ring-blue-500'
+                            : ''
                       }`}
                     >
                       {/* Row number + Multi-select checkbox */}
@@ -1240,19 +1412,48 @@ export function SpreadsheetGrid() {
                         </div>
                       </td>
 
-                      {/* A · Produto */}
+                      {/* A · Produto + Yellow Pin indicator when item has annotations */}
                       <td
                         onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'produto')}
                         onClickCapture={handleCellClickCapture}
-                        className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('produto')}`}
+                        className={`py-1 px-1.5 border-r border-slate-200 max-w-[280px] ${cellSelRing('produto')}`}
                       >
-                        <EditableTextCell
-                          value={item.produto}
-                          canEdit={canEdit}
-                          maxLength={LIMITS.PRODUTO_MAX}
-                          onFocusRow={() => handleFocusRow(item.id, 'produto')}
-                          onSave={(next) => void updateSheetItemField(item.id, 'produto', next)}
-                        />
+                        <div className="flex items-center gap-1">
+                          <div className="flex-1 min-w-0">
+                            <EditableTextCell
+                              value={item.produto}
+                              canEdit={canEdit}
+                              maxLength={LIMITS.PRODUTO_MAX}
+                              displayMode={textDisplayMode}
+                              onFocusRow={() => handleFocusRow(item.id, 'produto')}
+                              onSave={(next) => void updateSheetItemField(item.id, 'produto', next)}
+                            />
+                          </div>
+                          {linkedNotes.length > 0 && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenNote?.(linkedNotes[0].id);
+                              }}
+                              title={
+                                linkedNotes.length === 1
+                                  ? `Este item tem 1 anotação ("${linkedNotes[0].title || 'Sem título'}") — clique para abrir em Blocos de Notas`
+                                  : `Este item tem ${linkedNotes.length} anotações — clique para abrir em Blocos de Notas`
+                              }
+                              aria-label={`Abrir anotação de ${item.produto} em Blocos de Notas`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-800 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
+                              {linkedNotes.length > 1 && (
+                                <span className="text-[10px] font-bold tabular-nums">
+                                  {linkedNotes.length}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       {/* B · Situação */}
@@ -1434,7 +1635,7 @@ export function SpreadsheetGrid() {
                                   canEdit={canEdit}
                                   maxLength={LIMITS.QUANTIDADE_MAX}
                                   mono
-                                  editHint="Suporta contas (+, -, *, x, /). Ex.: +50, 10*2, 10x2, 100/2 e Enter"
+                                  editHint="Suporta contas (+, -, *, x). Ex.: +50, 10*2, 10x2 e Enter"
                                   transformOnCommit={evaluateQuantityExpression}
                                   onFocusRow={() => handleFocusRow(item.id, 'quantidade')}
                                   onSave={(next) =>
@@ -1480,7 +1681,7 @@ export function SpreadsheetGrid() {
                         })()}
                       </td>
 
-                      {/* Última edição & delete */}
+                      {/* Última edição, anotação & delete */}
                       <td className="py-1 px-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
@@ -1492,7 +1693,25 @@ export function SpreadsheetGrid() {
                           </div>
 
                           {canEdit && (
-                            <div className="shrink-0">
+                            <div className="flex items-center gap-1 shrink-0">
+                              {onCreateItemNote && (
+                                <button
+                                  type="button"
+                                  disabled={creatingNoteId === item.id}
+                                  onClick={() => {
+                                    setCreatingNoteId(item.id);
+                                    void Promise.resolve(onCreateItemNote(item)).finally(() =>
+                                      setCreatingNoteId((cur) => (cur === item.id ? null : cur))
+                                    );
+                                  }}
+                                  className="p-1 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded transition-colors cursor-pointer disabled:opacity-50"
+                                  title={`Criar anotação para "${item.produto}" em Blocos de Notas`}
+                                  aria-label={`Criar anotação para ${item.produto}`}
+                                >
+                                  <StickyNote className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
                               {confirmDeleteId === item.id ? (
                                 <div className="flex items-center gap-1">
                                   <button

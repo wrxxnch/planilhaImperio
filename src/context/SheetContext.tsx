@@ -29,8 +29,11 @@ import {
   type AccessRole,
   type CollaboratorPresence,
   type EffectiveRole,
+  type NotepadBlock,
+  type NotepadColor,
   type SheetItem,
   type SheetLists,
+  type TextDisplayMode,
 } from '../types/sheet';
 import {
   evaluateQuantityExpression,
@@ -59,24 +62,57 @@ interface SheetContextValue {
 
   items: SheetItem[];
   itemsLoading: boolean;
+  notes: NotepadBlock[];
+  notesLoading: boolean;
   lists: SheetLists;
   presence: CollaboratorPresence[];
+
+  textDisplayMode: TextDisplayMode;
+  setTextDisplayMode: (mode: TextDisplayMode) => void;
 
   accessGrants: AccessGrant[];
   accessRequests: AccessRequest[];
 
-  addSheetItem: (produto: string, dataHora: string) => Promise<void>;
+  addSheetItem: (produto: string, dataHora: string, observacao?: string) => Promise<void>;
   updateSheetItemField: (
     itemId: string,
-    field: 'produto' | 'situacao' | 'dataHora' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
+    field:
+      | 'produto'
+      | 'situacao'
+      | 'dataHora'
+      | 'material'
+      | 'produtoPeca'
+      | 'tamanho'
+      | 'quantidade'
+      | 'observacao',
     value: string
   ) => Promise<void>;
   batchUpdateSheetItemsField: (
     itemIds: string[],
-    field: 'produto' | 'situacao' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
+    field:
+      | 'produto'
+      | 'situacao'
+      | 'material'
+      | 'produtoPeca'
+      | 'tamanho'
+      | 'quantidade'
+      | 'observacao',
     value: string
   ) => Promise<void>;
   deleteSheetItem: (itemId: string) => Promise<void>;
+
+  addNotepadBlock: (payload: {
+    title: string;
+    content: string;
+    color?: NotepadColor;
+    pinned?: boolean;
+    linkedItemId?: string;
+  }) => Promise<string | null>;
+  updateNotepadBlock: (
+    noteId: string,
+    updates: Partial<Pick<NotepadBlock, 'title' | 'content' | 'color' | 'pinned' | 'linkedItemId'>>
+  ) => Promise<void>;
+  deleteNotepadBlock: (noteId: string) => Promise<void>;
 
   addMaterialOption: (name: string) => Promise<void>;
   removeMaterialOption: (name: string) => Promise<void>;
@@ -111,7 +147,8 @@ type EditableSheetField =
   | 'material'
   | 'produtoPeca'
   | 'tamanho'
-  | 'quantidade';
+  | 'quantidade'
+  | 'observacao';
 
 type BatchUpdateChange = {
   itemId: string;
@@ -164,8 +201,11 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   const [items, setItems] = useState<SheetItem[]>([]);
   const [itemsLoading, setItemsLoading] = useState(true);
+  const [notes, setNotes] = useState<NotepadBlock[]>([]);
+  const [notesLoading, setNotesLoading] = useState(true);
   const [lists, setLists] = useState<SheetLists>(DEFAULT_LISTS);
   const [presence, setPresence] = useState<CollaboratorPresence[]>([]);
+  const [textDisplayMode, setTextDisplayModeState] = useState<TextDisplayMode>('wrap');
 
   const [accessGrants, setAccessGrants] = useState<AccessGrant[]>([]);
   const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
@@ -218,6 +258,8 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         setRoleLoading(false);
         setItems([]);
         setItemsLoading(false);
+        setNotes([]);
+        setNotesLoading(false);
         setAccessGrants([]);
         setAccessRequests([]);
         setPresence([]);
@@ -230,6 +272,37 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     });
     return () => unsub();
   }, []);
+
+  // Client-side per-user preference for long product name display (breakline vs marquee)
+  useEffect(() => {
+    if (!user?.uid) {
+      setTextDisplayModeState('wrap');
+      return;
+    }
+    try {
+      const saved = window.localStorage.getItem(`sheet_pref_text_mode_${user.uid}`);
+      if (saved === 'marquee' || saved === 'wrap') {
+        setTextDisplayModeState(saved);
+      } else {
+        setTextDisplayModeState('wrap');
+      }
+    } catch {
+      setTextDisplayModeState('wrap');
+    }
+  }, [user?.uid]);
+
+  const setTextDisplayMode = useCallback(
+    (mode: TextDisplayMode) => {
+      setTextDisplayModeState(mode);
+      if (!user?.uid) return;
+      try {
+        window.localStorage.setItem(`sheet_pref_text_mode_${user.uid}`, mode);
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    },
+    [user?.uid]
+  );
 
   const userEmail = user?.email?.trim().toLowerCase() ?? '';
   const isAdmin = Boolean(user && user.emailVerified && userEmail === ADMIN_EMAIL);
@@ -338,6 +411,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           produtoPeca: row.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
           tamanho: row.tamanho.slice(0, LIMITS.TAMANHO_MAX),
           quantidade: row.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+          observacao: (row.observacao || '').slice(0, LIMITS.OBSERVACAO_MAX),
           createdByUid: user.uid,
           createdByName: displayName,
           updatedByUid: user.uid,
@@ -364,24 +438,30 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user]);
 
-  // 5. Real-time listeners for sheet_items, sheet_config/lists, presence
+  // 5. Real-time listeners for sheet_items, notepad_blocks, sheet_config/lists, presence
   useEffect(() => {
     if (!authReady || !user || roleLoading || !canView || !db) {
       setItemsLoading(false);
+      setNotesLoading(false);
       return;
     }
     const firestore = db;
 
     setItemsLoading(true);
+    setNotesLoading(true);
     const itemsQuery = query(collection(firestore, 'sheet_items'), orderBy('rowOrder', 'asc'));
 
     const unsubItems = onSnapshot(
       itemsQuery,
       (snapshot) => {
-        const nextItems: SheetItem[] = snapshot.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<SheetItem, 'id'>),
-        }));
+        const nextItems: SheetItem[] = snapshot.docs.map((d) => {
+          const data = d.data() as Omit<SheetItem, 'id' | 'observacao'> & { observacao?: string };
+          return {
+            id: d.id,
+            ...data,
+            observacao: data.observacao ?? '',
+          };
+        });
         setItems(nextItems);
         setItemsLoading(false);
 
@@ -393,6 +473,38 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       (error) => {
         setItemsLoading(false);
         handleFirestoreError(error, OperationType.LIST, 'sheet_items');
+      }
+    );
+
+    const notesQuery = query(collection(firestore, 'notepad_blocks'), orderBy('updatedAt', 'desc'));
+    const unsubNotes = onSnapshot(
+      notesQuery,
+      (snapshot) => {
+        const nextNotes: NotepadBlock[] = snapshot.docs
+          .map((d) => {
+            const data = d.data() as Omit<NotepadBlock, 'id'>;
+            return {
+              id: d.id,
+              title: data.title ?? '',
+              content: data.content ?? '',
+              color: data.color ?? 'slate',
+              pinned: Boolean(data.pinned),
+              linkedItemId: data.linkedItemId ?? '',
+              createdByUid: data.createdByUid ?? '',
+              createdByName: data.createdByName ?? '',
+              updatedByUid: data.updatedByUid ?? '',
+              updatedByName: data.updatedByName ?? '',
+              createdAt: data.createdAt,
+              updatedAt: data.updatedAt,
+            };
+          })
+          .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+        setNotes(nextNotes);
+        setNotesLoading(false);
+      },
+      (error) => {
+        setNotesLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'notepad_blocks');
       }
     );
 
@@ -445,6 +557,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       unsubItems();
+      unsubNotes();
       unsubLists();
       unsubPresence();
     };
@@ -580,12 +693,13 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
   // 9. Sheet Item CRUD
   const addSheetItem = useCallback(
-    async (produto: string, dataHora: string) => {
+    async (produto: string, dataHora: string, observacao = '') => {
       if (!user || !canEdit || !db) return;
       const cleanProduto = produto.trim().slice(0, LIMITS.PRODUTO_MAX);
       if (!cleanProduto) return;
 
       const cleanDataHora = (dataHora.trim() || formatPtBrDateTime()).slice(0, LIMITS.DATA_HORA_MAX);
+      const cleanObs = observacao.trim().slice(0, LIMITS.OBSERVACAO_MAX);
       const maxOrder = items.reduce((max, item) => Math.max(max, item.rowOrder || 1), 1);
       const nextOrder = maxOrder + 1;
       const newId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -605,6 +719,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         produtoPeca: '',
         tamanho: '',
         quantidade: '',
+        observacao: cleanObs,
         createdByUid: user.uid,
         createdByName: displayName,
         updatedByUid: user.uid,
@@ -622,6 +737,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           produtoPeca: snapshotItem.produtoPeca,
           tamanho: snapshotItem.tamanho,
           quantidade: snapshotItem.quantidade,
+          observacao: snapshotItem.observacao,
           createdByUid: snapshotItem.createdByUid,
           createdByName: snapshotItem.createdByName,
           updatedByUid: snapshotItem.updatedByUid,
@@ -648,13 +764,14 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         produtoPeca: LIMITS.PRODUTO_PECA_MAX,
         tamanho: LIMITS.TAMANHO_MAX,
         quantidade: LIMITS.QUANTIDADE_MAX,
+        observacao: LIMITS.OBSERVACAO_MAX,
       };
       const truncated = value.slice(0, maxMap[field]);
       if (field === 'produto' && !truncated.trim()) return;
       if (field === 'dataHora' && !truncated.trim()) return;
 
       const existing = items.find((i) => i.id === itemId);
-      if (existing && existing[field] === truncated) return;
+      if (existing && (existing[field] ?? '') === truncated) return;
 
       const displayName = (user.displayName || user.email || 'Colaborador').slice(
         0,
@@ -684,7 +801,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             itemId,
             produtoLabel: existing.produto,
             field,
-            oldValue: existing[field],
+            oldValue: existing[field] ?? '',
             newValue: truncated,
             oldStatusUpdatedAt: existing.statusUpdatedAt || '',
             newStatusUpdatedAt: nextStatusUpdatedAt,
@@ -717,7 +834,14 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   const batchUpdateSheetItemsField = useCallback(
     async (
       itemIds: string[],
-      field: 'produto' | 'situacao' | 'material' | 'produtoPeca' | 'tamanho' | 'quantidade',
+      field:
+        | 'produto'
+        | 'situacao'
+        | 'material'
+        | 'produtoPeca'
+        | 'tamanho'
+        | 'quantidade'
+        | 'observacao',
       value: string
     ) => {
       if (!user || !canEdit || !db || itemIds.length === 0) return;
@@ -728,6 +852,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         produtoPeca: LIMITS.PRODUTO_PECA_MAX,
         tamanho: LIMITS.TAMANHO_MAX,
         quantidade: LIMITS.QUANTIDADE_MAX,
+        observacao: LIMITS.OBSERVACAO_MAX,
       };
       if (field === 'produto' && !value.trim()) return;
 
@@ -817,6 +942,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           produtoPeca: item.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
           tamanho: item.tamanho.slice(0, LIMITS.TAMANHO_MAX),
           quantidade: item.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+          observacao: (item.observacao || '').slice(0, LIMITS.OBSERVACAO_MAX),
           createdByUid: user.uid,
           createdByName: (item.createdByName || displayName).slice(0, LIMITS.DISPLAY_NAME_MAX),
           updatedByUid: user.uid,
@@ -903,6 +1029,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           produtoPeca: item.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
           tamanho: item.tamanho.slice(0, LIMITS.TAMANHO_MAX),
           quantidade: item.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+          observacao: (item.observacao || '').slice(0, LIMITS.OBSERVACAO_MAX),
           createdByUid: user.uid,
           createdByName: (item.createdByName || displayName).slice(0, LIMITS.DISPLAY_NAME_MAX),
           updatedByUid: user.uid,
@@ -967,6 +1094,113 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       historyBusyRef.current = false;
     }
   }, [user, canEdit, redoStack, showNotice]);
+
+  // 9b. Standalone Notepad Blocks CRUD
+  const addNotepadBlock = useCallback(
+    async (payload: {
+      title: string;
+      content: string;
+      color?: NotepadColor;
+      pinned?: boolean;
+      linkedItemId?: string;
+    }): Promise<string | null> => {
+      if (!user || !canEdit || !db) return null;
+      const cleanTitle = payload.title.trim().slice(0, LIMITS.NOTE_TITLE_MAX);
+      const cleanContent = payload.content.trim().slice(0, LIMITS.NOTE_CONTENT_MAX);
+      if (!cleanTitle && !cleanContent) return null;
+
+      const noteId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const displayName = (user.displayName || user.email || 'Colaborador').slice(
+        0,
+        LIMITS.DISPLAY_NAME_MAX
+      );
+      const color: NotepadColor = payload.color ?? 'slate';
+      const pinned = Boolean(payload.pinned);
+      const cleanLinkedItemId = (payload.linkedItemId ?? '')
+        .trim()
+        .slice(0, LIMITS.LINKED_ITEM_ID_MAX);
+
+      try {
+        await setDoc(doc(db, 'notepad_blocks', noteId), {
+          title: cleanTitle,
+          content: cleanContent,
+          color,
+          pinned,
+          ...(cleanLinkedItemId ? { linkedItemId: cleanLinkedItemId } : {}),
+          createdByUid: user.uid,
+          createdByName: displayName,
+          updatedByUid: user.uid,
+          updatedByName: displayName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return noteId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `notepad_blocks/${noteId}`);
+        return null;
+      }
+    },
+    [user, canEdit]
+  );
+
+  const updateNotepadBlock = useCallback(
+    async (
+      noteId: string,
+      updates: Partial<Pick<NotepadBlock, 'title' | 'content' | 'color' | 'pinned' | 'linkedItemId'>>
+    ) => {
+      if (!user || !canEdit || !db) return;
+      const existing = notes.find((n) => n.id === noteId);
+      if (!existing) return;
+
+      const nextTitle = (updates.title !== undefined ? updates.title : existing.title).slice(
+        0,
+        LIMITS.NOTE_TITLE_MAX
+      );
+      const nextContent = (
+        updates.content !== undefined ? updates.content : existing.content
+      ).slice(0, LIMITS.NOTE_CONTENT_MAX);
+      if (!nextTitle.trim() && !nextContent.trim()) return;
+
+      const displayName = (user.displayName || user.email || 'Colaborador').slice(
+        0,
+        LIMITS.DISPLAY_NAME_MAX
+      );
+
+      const firestoreUpdates: Record<string, unknown> = {
+        updatedByUid: user.uid,
+        updatedByName: displayName,
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.title !== undefined) firestoreUpdates.title = nextTitle;
+      if (updates.content !== undefined) firestoreUpdates.content = nextContent;
+      if (updates.color !== undefined) firestoreUpdates.color = updates.color;
+      if (updates.pinned !== undefined) firestoreUpdates.pinned = updates.pinned;
+      if (updates.linkedItemId !== undefined) {
+        firestoreUpdates.linkedItemId = updates.linkedItemId
+          .trim()
+          .slice(0, LIMITS.LINKED_ITEM_ID_MAX);
+      }
+
+      try {
+        await updateDoc(doc(db, 'notepad_blocks', noteId), firestoreUpdates);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `notepad_blocks/${noteId}`);
+      }
+    },
+    [user, canEdit, notes]
+  );
+
+  const deleteNotepadBlock = useCallback(
+    async (noteId: string) => {
+      if (!user || !canEdit || !db) return;
+      try {
+        await deleteDoc(doc(db, 'notepad_blocks', noteId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `notepad_blocks/${noteId}`);
+      }
+    },
+    [user, canEdit]
+  );
 
   // 10. Configurable Lists CRUD (Material, Produto/peça, Tamanho, Situação)
   const saveLists = useCallback(
@@ -1243,14 +1477,21 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     authError,
     items,
     itemsLoading,
+    notes,
+    notesLoading,
     lists,
     presence,
+    textDisplayMode,
+    setTextDisplayMode,
     accessGrants,
     accessRequests,
     addSheetItem,
     updateSheetItemField,
     batchUpdateSheetItemsField,
     deleteSheetItem,
+    addNotepadBlock,
+    updateNotepadBlock,
+    deleteNotepadBlock,
     addMaterialOption,
     removeMaterialOption,
     addProductTypeOption,

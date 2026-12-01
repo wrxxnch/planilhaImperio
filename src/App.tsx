@@ -4,13 +4,15 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { SheetProvider, useSheet } from './context/SheetContext';
 import { LoginView, PendingAccessView } from './components/LoginView';
 import { SpreadsheetGrid } from './components/SpreadsheetGrid';
+import { NotepadView } from './components/NotepadView';
 import { ListsManagerView } from './components/ListsManagerView';
 import { AdminPanelView } from './components/AdminPanelView';
 import { HowToUseView } from './components/HowToUseView';
+import { formatPtBrDateTime } from './data/seedData';
 import { isFirebaseConfigured, missingConfigFields } from './lib/firebase';
-import type { EffectiveRole } from './types/sheet';
+import { LIMITS, type EffectiveRole, type SheetItem } from './types/sheet';
 
-type TabKey = 'sheet' | 'lists' | 'guide' | 'admin';
+type TabKey = 'sheet' | 'notes' | 'lists' | 'guide' | 'admin';
 
 function getRoleLabel(role: EffectiveRole): string {
   switch (role) {
@@ -39,9 +41,58 @@ function WorkspaceShell() {
     canView,
     signOutUser,
     accessRequests,
+    notes,
+    addNotepadBlock,
   } = useSheet();
 
   const [activeTab, setActiveTab] = useState<TabKey>('sheet');
+  const [focusedNoteId, setFocusedNoteId] = useState<string | null>(null);
+  const [highlightNoteId, setHighlightNoteId] = useState<string | null>(null);
+  const [highlightItemId, setHighlightItemId] = useState<string | null>(null);
+
+  const handleCreateItemNote = async (item: SheetItem) => {
+    const nowStr = formatPtBrDateTime(new Date());
+    const title = [item.produto, item.produtoPeca]
+      .filter(Boolean)
+      .join(' · ')
+      .slice(0, LIMITS.NOTE_TITLE_MAX);
+    const details = [
+      `Data e hora: ${nowStr}`,
+      `Item #${item.rowOrder} · Produto: ${item.produto}`,
+      item.produtoPeca ? `Peça: ${item.produtoPeca}` : '',
+      item.material ? `Material: ${item.material}` : '',
+      item.tamanho ? `Tamanho: ${item.tamanho}` : '',
+      item.quantidade ? `Quantidade: ${item.quantidade}` : '',
+      item.dataHora ? `Data na planilha: ${item.dataHora}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const content = `${details}\n\nAnotação:`;
+
+    const noteId = await addNotepadBlock({
+      title,
+      content,
+      color: 'amber',
+      pinned: false,
+      linkedItemId: item.id,
+    });
+    if (noteId) {
+      setHighlightNoteId(null);
+      setFocusedNoteId(noteId);
+      setActiveTab('notes');
+    }
+  };
+
+  const handleOpenItemNote = (noteId: string) => {
+    setFocusedNoteId(null);
+    setHighlightNoteId(noteId);
+    setActiveTab('notes');
+  };
+
+  const handleGoToSheetItem = (itemId: string) => {
+    setHighlightItemId(itemId);
+    setActiveTab('sheet');
+  };
 
   if (!isFirebaseConfigured) {
     return (
@@ -98,6 +149,10 @@ function WorkspaceShell() {
 
   const navItems: { key: TabKey; label: string; hidden?: boolean }[] = [
     { key: 'sheet', label: 'Planilha' },
+    {
+      key: 'notes',
+      label: notes.length > 0 ? `Blocos de Notas (${notes.length})` : 'Blocos de Notas',
+    },
     { key: 'lists', label: 'Listas' },
     { key: 'guide', label: 'Como usar' },
     {
@@ -166,7 +221,23 @@ function WorkspaceShell() {
       </header>
 
       <main className="flex-1 w-full max-w-[1400px] mx-auto px-6 py-6">
-        {activeTab === 'sheet' && <SpreadsheetGrid />}
+        {activeTab === 'sheet' && (
+          <SpreadsheetGrid
+            onCreateItemNote={handleCreateItemNote}
+            onOpenNote={handleOpenItemNote}
+            targetItemId={highlightItemId}
+            onClearTargetItem={() => setHighlightItemId(null)}
+          />
+        )}
+        {activeTab === 'notes' && (
+          <NotepadView
+            initialEditNoteId={focusedNoteId}
+            onClearInitialEdit={() => setFocusedNoteId(null)}
+            targetNoteId={highlightNoteId}
+            onClearTargetNote={() => setHighlightNoteId(null)}
+            onGoToSheetItem={handleGoToSheetItem}
+          />
+        )}
         {activeTab === 'lists' && <ListsManagerView />}
         {activeTab === 'guide' && <HowToUseView />}
         {activeTab === 'admin' && isAdmin && <AdminPanelView />}
