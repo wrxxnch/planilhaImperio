@@ -279,7 +279,6 @@ export function SpreadsheetGrid() {
     updateSheetItemField,
     batchUpdateSheetItemsField,
     deleteSheetItem,
-    batchDeleteSheetItems,
     setActiveItemPresence,
     canUndo,
     canRedo,
@@ -308,13 +307,11 @@ export function SpreadsheetGrid() {
   const [bulkField, setBulkField] = useState<BulkField>('situacao');
   const [bulkValue, setBulkValue] = useState('');
   const [bulkApplying, setBulkApplying] = useState(false);
-  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const anchorRowIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!canEdit) {
       setSelectedIds([]);
-      setConfirmBulkDelete(false);
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -325,7 +322,6 @@ export function SpreadsheetGrid() {
 
       if (e.key === 'Escape' && selectedIds.length > 0 && !inTextInput) {
         setSelectedIds([]);
-        setConfirmBulkDelete(false);
         return;
       }
 
@@ -514,7 +510,6 @@ export function SpreadsheetGrid() {
     if (field) {
       setBulkField(field);
     }
-    setConfirmBulkDelete(false);
 
     if (isShift) {
       const anchorId = anchorRowIdRef.current || selectedIds[selectedIds.length - 1] || itemId;
@@ -592,18 +587,6 @@ export function SpreadsheetGrid() {
     setBulkApplying(true);
     try {
       await batchUpdateSheetItemsField(selectedIds, bulkField, bulkValue);
-    } finally {
-      setBulkApplying(false);
-    }
-  };
-
-  const handleBulkDelete = async () => {
-    if (!canEdit || selectedIds.length === 0 || bulkApplying) return;
-    setBulkApplying(true);
-    try {
-      await batchDeleteSheetItems(selectedIds);
-      setSelectedIds([]);
-      setConfirmBulkDelete(false);
     } finally {
       setBulkApplying(false);
     }
@@ -1017,42 +1000,9 @@ export function SpreadsheetGrid() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {confirmBulkDelete ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={bulkApplying}
-                    onClick={() => void handleBulkDelete()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer whitespace-nowrap"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    Confirmar exclusão ({selectedIds.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmBulkDelete(false)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmBulkDelete(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Excluir selecionados
-                </button>
-              )}
-
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedIds([]);
-                  setConfirmBulkDelete(false);
-                }}
+                onClick={() => setSelectedIds([])}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer whitespace-nowrap"
               >
                 <X className="w-3.5 h-3.5" />
