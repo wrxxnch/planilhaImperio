@@ -1,5 +1,15 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import rawAppletConfig from '../../firebase-applet-config.json';
 
@@ -58,11 +68,38 @@ if (isFirebaseConfigured) {
   dbInstance = firestoreDatabaseId
     ? getFirestore(app, firestoreDatabaseId)
     : getFirestore(app);
-  authInstance = getAuth(app);
+  try {
+    authInstance = initializeAuth(app, {
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence,
+      ],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    authInstance = getAuth(app);
+    void setPersistence(authInstance, indexedDBLocalPersistence).catch(() =>
+      setPersistence(authInstance!, browserLocalPersistence).catch(() => {})
+    );
+  }
 }
 
 export const db = dbInstance;
 export const auth = authInstance;
+
+export async function ensurePersistentAuthSession(): Promise<void> {
+  if (!authInstance) return;
+  try {
+    await setPersistence(authInstance, indexedDBLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(authInstance, browserLocalPersistence);
+    } catch {
+      // Ignore if storage is restricted in browser context
+    }
+  }
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({

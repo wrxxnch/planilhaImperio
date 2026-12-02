@@ -333,6 +333,92 @@
         }
       },
       "required": ["uid", "displayName", "activeItemId", "lastSeen"]
+    },
+    "ChangeLogEntry": {
+      "title": "ChangeLogEntry",
+      "description": "Immutable audit log entry recording user, date/time, and change details.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "description": "UID of the user who performed the change",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the user who performed the change",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dateTimeLabel": {
+          "type": "string",
+          "description": "Local formatted date and time string (DD/MM/AAAA HH:MM:SS)",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "category": {
+          "type": "string",
+          "description": "Area affected by the change",
+          "enum": ["item", "batch", "note", "list", "undo", "redo", "admin"]
+        },
+        "action": {
+          "type": "string",
+          "description": "Action type performed",
+          "enum": ["create", "update", "delete", "batch_update", "restore"]
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Optional related document ID or empty string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "targetLabel": {
+          "type": "string",
+          "description": "Human-readable target name (item, note, or list)",
+          "maxLength": 200
+        },
+        "field": {
+          "type": "string",
+          "description": "Changed field or section label",
+          "maxLength": 60
+        },
+        "beforeValue": {
+          "type": "string",
+          "description": "Previous value before the change",
+          "maxLength": 300
+        },
+        "afterValue": {
+          "type": "string",
+          "description": "New value after the change",
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable summary of the change",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the change"
+        }
+      },
+      "required": [
+        "userUid",
+        "userName",
+        "dateTimeLabel",
+        "category",
+        "action",
+        "targetId",
+        "targetLabel",
+        "field",
+        "beforeValue",
+        "afterValue",
+        "description",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -359,6 +445,10 @@
     "/presence/{userId}": {
       "schema": { "$ref": "#/entities/CollaboratorPresence" },
       "description": "Active collaborator presence without PII."
+    },
+    "/change_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ChangeLogEntry" },
+      "description": "Immutable change log entries recording user, timestamp, and alteration details."
     }
   }
 }

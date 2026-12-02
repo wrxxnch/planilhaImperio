@@ -20,6 +20,10 @@ export const LIMITS = {
   NOTE_TITLE_MAX: 120,
   NOTE_CONTENT_MAX: 5000,
   LINKED_ITEM_ID_MAX: 128,
+  LOG_TARGET_LABEL_MAX: 200,
+  LOG_FIELD_MAX: 60,
+  LOG_VALUE_MAX: 300,
+  LOG_DESCRIPTION_MAX: 500,
   MATERIALS_LIST_MAX: 150,
   PRODUCT_TYPES_LIST_MAX: 200,
   SIZES_LIST_MAX: 100,
@@ -101,4 +105,24 @@ export interface CollaboratorPresence {
   displayName: string;
   activeItemId: string;
   lastSeen?: { seconds: number; nanoseconds: number } | null;
+}
+
+export type ChangeLogCategory = 'item' | 'batch' | 'note' | 'list' | 'undo' | 'redo' | 'admin';
+
+export type ChangeLogAction = 'create' | 'update' | 'delete' | 'batch_update' | 'restore';
+
+export interface ChangeLogEntry {
+  id: string;
+  userUid: string;
+  userName: string;
+  dateTimeLabel: string;
+  category: ChangeLogCategory;
+  action: ChangeLogAction;
+  targetId: string;
+  targetLabel: string;
+  field: string;
+  beforeValue: string;
+  afterValue: string;
+  description: string;
+  createdAt?: { seconds: number; nanoseconds: number } | unknown;
 }

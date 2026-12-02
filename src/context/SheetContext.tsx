@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -16,6 +17,7 @@ import {
 import {
   auth,
   db,
+  ensurePersistentAuthSession,
   googleProvider,
   handleFirestoreError,
   isFirebaseConfigured,
@@ -27,6 +29,9 @@ import {
   type AccessGrant,
   type AccessRequest,
   type AccessRole,
+  type ChangeLogAction,
+  type ChangeLogCategory,
+  type ChangeLogEntry,
   type CollaboratorPresence,
   type EffectiveRole,
   type NotepadBlock,
@@ -64,6 +69,8 @@ interface SheetContextValue {
   itemsLoading: boolean;
   notes: NotepadBlock[];
   notesLoading: boolean;
+  changeLogs: ChangeLogEntry[];
+  changeLogsLoading: boolean;
   lists: SheetLists;
   presence: CollaboratorPresence[];
 
@@ -179,6 +186,17 @@ type HistoryAction =
 
 const MAX_HISTORY = 40;
 
+const FIELD_LABELS: Record<EditableSheetField, string> = {
+  produto: 'Produto',
+  situacao: 'Situação',
+  dataHora: 'Data/hora',
+  material: 'Material',
+  produtoPeca: 'Produto/peça',
+  tamanho: 'Tamanho',
+  quantidade: 'Quantidade',
+  observacao: 'Observação',
+};
+
 const SheetContext = createContext<SheetContextValue | null>(null);
 
 const DEFAULT_LISTS: SheetLists = {
@@ -203,6 +221,8 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
   const [itemsLoading, setItemsLoading] = useState(true);
   const [notes, setNotes] = useState<NotepadBlock[]>([]);
   const [notesLoading, setNotesLoading] = useState(true);
+  const [changeLogs, setChangeLogs] = useState<ChangeLogEntry[]>([]);
+  const [changeLogsLoading, setChangeLogsLoading] = useState(true);
   const [lists, setLists] = useState<SheetLists>(DEFAULT_LISTS);
   const [presence, setPresence] = useState<CollaboratorPresence[]>([]);
   const [textDisplayMode, setTextDisplayModeState] = useState<TextDisplayMode>('wrap');
@@ -242,15 +262,29 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     setHistoryNotice(null);
   }, []);
 
-  // 1. Auth listener
+  // 1. Auth listener (waits for persisted IndexedDB/localStorage hydration)
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
       setAuthReady(true);
       setRoleLoading(false);
       setItemsLoading(false);
+      setChangeLogsLoading(false);
       return;
     }
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+    let mounted = true;
+    const currentAuth = auth;
+
+    void ensurePersistentAuthSession().then(() =>
+      currentAuth.authStateReady().then(() => {
+        if (mounted) {
+          setUser(currentAuth.currentUser);
+          setAuthReady(true);
+        }
+      })
+    );
+
+    const unsub = onAuthStateChanged(currentAuth, (firebaseUser) => {
+      if (!mounted) return;
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {
@@ -260,6 +294,8 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         setItemsLoading(false);
         setNotes([]);
         setNotesLoading(false);
+        setChangeLogs([]);
+        setChangeLogsLoading(false);
         setAccessGrants([]);
         setAccessRequests([]);
         setPresence([]);
@@ -270,7 +306,10 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         requestSentRef.current = null;
       }
     });
-    return () => unsub();
+    return () => {
+      mounted = false;
+      unsub();
+    };
   }, []);
 
   // Client-side per-user preference for long product name display (breakline vs marquee)
@@ -438,17 +477,19 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user]);
 
-  // 5. Real-time listeners for sheet_items, notepad_blocks, sheet_config/lists, presence
+  // 5. Real-time listeners for sheet_items, notepad_blocks, change_logs, sheet_config/lists, presence
   useEffect(() => {
     if (!authReady || !user || roleLoading || !canView || !db) {
       setItemsLoading(false);
       setNotesLoading(false);
+      setChangeLogsLoading(false);
       return;
     }
     const firestore = db;
 
     setItemsLoading(true);
     setNotesLoading(true);
+    setChangeLogsLoading(true);
     const itemsQuery = query(collection(firestore, 'sheet_items'), orderBy('rowOrder', 'asc'));
 
     const unsubItems = onSnapshot(
@@ -508,6 +549,41 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const logsQuery = query(
+      collection(firestore, 'change_logs'),
+      orderBy('createdAt', 'desc'),
+      limit(300)
+    );
+    const unsubLogs = onSnapshot(
+      logsQuery,
+      (snapshot) => {
+        const nextLogs: ChangeLogEntry[] = snapshot.docs.map((d) => {
+          const data = d.data() as Omit<ChangeLogEntry, 'id'>;
+          return {
+            id: d.id,
+            userUid: data.userUid ?? '',
+            userName: data.userName ?? 'Colaborador',
+            dateTimeLabel: data.dateTimeLabel ?? '',
+            category: data.category ?? 'item',
+            action: data.action ?? 'update',
+            targetId: data.targetId ?? '',
+            targetLabel: data.targetLabel ?? '',
+            field: data.field ?? '',
+            beforeValue: data.beforeValue ?? '',
+            afterValue: data.afterValue ?? '',
+            description: data.description ?? '',
+            createdAt: data.createdAt,
+          };
+        });
+        setChangeLogs(nextLogs);
+        setChangeLogsLoading(false);
+      },
+      (error) => {
+        setChangeLogsLoading(false);
+        handleFirestoreError(error, OperationType.LIST, 'change_logs');
+      }
+    );
+
     const unsubLists = onSnapshot(
       doc(firestore, 'sheet_config', 'lists'),
       (snap) => {
@@ -558,6 +634,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubItems();
       unsubNotes();
+      unsubLogs();
       unsubLists();
       unsubPresence();
     };
@@ -668,6 +745,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     }
     setAuthError(null);
     try {
+      await ensurePersistentAuthSession();
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Falha ao entrar com Google.';
@@ -685,6 +763,51 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       await signOut(auth);
     }
   }, [user]);
+
+  const recordChangeLog = useCallback(
+    async (entry: {
+      category: ChangeLogCategory;
+      action: ChangeLogAction;
+      targetId?: string;
+      targetLabel: string;
+      field: string;
+      beforeValue?: string;
+      afterValue?: string;
+      description: string;
+    }) => {
+      if (!user || !canEdit || !db) return;
+      const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const userName =
+        (user.displayName || user.email?.split('@')[0] || 'Colaborador')
+          .trim()
+          .slice(0, LIMITS.DISPLAY_NAME_MAX) || 'Colaborador';
+      const dateTimeLabel = formatPtBrDateTime().slice(0, LIMITS.DATA_HORA_MAX);
+      const rawTargetId = (entry.targetId ?? '').trim();
+      const safeTargetId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawTargetId) ? rawTargetId : '';
+      const safeDescription =
+        entry.description.trim().slice(0, LIMITS.LOG_DESCRIPTION_MAX) || 'Alteração registrada';
+
+      try {
+        await setDoc(doc(db, 'change_logs', logId), {
+          userUid: user.uid.slice(0, 128),
+          userName,
+          dateTimeLabel,
+          category: entry.category,
+          action: entry.action,
+          targetId: safeTargetId,
+          targetLabel: entry.targetLabel.trim().slice(0, LIMITS.LOG_TARGET_LABEL_MAX),
+          field: entry.field.trim().slice(0, LIMITS.LOG_FIELD_MAX),
+          beforeValue: (entry.beforeValue ?? '').slice(0, LIMITS.LOG_VALUE_MAX),
+          afterValue: (entry.afterValue ?? '').slice(0, LIMITS.LOG_VALUE_MAX),
+          description: safeDescription,
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        console.error('Falha ao gravar log de alteração:', error);
+      }
+    },
+    [user, canEdit]
+  );
 
   const pushHistory = useCallback((action: HistoryAction) => {
     setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), action]);
@@ -746,11 +869,21 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         pushHistory({ type: 'create', item: snapshotItem });
+        void recordChangeLog({
+          category: 'item',
+          action: 'create',
+          targetId: newId,
+          targetLabel: snapshotItem.produto,
+          field: 'Novo item',
+          beforeValue: '',
+          afterValue: snapshotItem.produto,
+          description: `Adicionou o item "${snapshotItem.produto}" (Data: ${snapshotItem.dataHora})`,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `sheet_items/${newId}`);
       }
     },
-    [user, canEdit, items, pushHistory]
+    [user, canEdit, items, pushHistory, recordChangeLog]
   );
 
   const updateSheetItemField = useCallback(
@@ -806,12 +939,24 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             oldStatusUpdatedAt: existing.statusUpdatedAt || '',
             newStatusUpdatedAt: nextStatusUpdatedAt,
           });
+          const fieldLabel = FIELD_LABELS[field];
+          const prevVal = existing[field] ?? '';
+          void recordChangeLog({
+            category: 'item',
+            action: 'update',
+            targetId: itemId,
+            targetLabel: existing.produto,
+            field: fieldLabel,
+            beforeValue: prevVal,
+            afterValue: truncated,
+            description: `Alterou ${fieldLabel} em "${existing.produto}" de "${prevVal || '—'}" para "${truncated || '—'}"`,
+          });
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `sheet_items/${itemId}`);
       }
     },
-    [user, canEdit, items, pushHistory]
+    [user, canEdit, items, pushHistory, recordChangeLog]
   );
 
   const deleteSheetItem = useCallback(
@@ -823,12 +968,22 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         if (existing) {
           pushHistory({ type: 'delete', item: existing });
           showNotice(`Linha "${existing.produto}" removida. Use Ctrl+Z para desfazer.`, true);
+          void recordChangeLog({
+            category: 'item',
+            action: 'delete',
+            targetId: itemId,
+            targetLabel: existing.produto,
+            field: 'Linha',
+            beforeValue: existing.produto,
+            afterValue: '',
+            description: `Removeu o item #${existing.rowOrder} "${existing.produto}" da planilha`,
+          });
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `sheet_items/${itemId}`);
       }
     },
-    [user, canEdit, items, pushHistory, showNotice]
+    [user, canEdit, items, pushHistory, showNotice, recordChangeLog]
   );
 
   const batchUpdateSheetItemsField = useCallback(
@@ -908,11 +1063,21 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         }
         pushHistory({ type: 'batchUpdate', field, changes });
         showNotice(`${changes.length} ${changes.length === 1 ? 'item atualizado' : 'itens atualizados'} em lote.`);
+        void recordChangeLog({
+          category: 'batch',
+          action: 'batch_update',
+          targetId: '',
+          targetLabel: `${changes.length} ${changes.length === 1 ? 'item' : 'itens'}`,
+          field: FIELD_LABELS[field],
+          beforeValue: '',
+          afterValue: value,
+          description: `Editou ${FIELD_LABELS[field]} em lote em ${changes.length} ${changes.length === 1 ? 'item' : 'itens'} (valor aplicado: "${value || '—'}")`,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, 'sheet_items');
       }
     },
-    [user, canEdit, items, pushHistory, showNotice]
+    [user, canEdit, items, pushHistory, showNotice, recordChangeLog]
   );
 
   const undo = useCallback(async () => {
@@ -930,6 +1095,16 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       if (lastAction.type === 'create') {
         await deleteDoc(doc(db, 'sheet_items', lastAction.item.id));
         showNotice(`Adição de "${lastAction.item.produto}" desfeita.`);
+        void recordChangeLog({
+          category: 'undo',
+          action: 'restore',
+          targetId: lastAction.item.id,
+          targetLabel: lastAction.item.produto,
+          field: 'Desfazer adição',
+          beforeValue: lastAction.item.produto,
+          afterValue: '',
+          description: `Desfez a adição do item "${lastAction.item.produto}"`,
+        });
       } else if (lastAction.type === 'delete') {
         const item = lastAction.item;
         await setDoc(doc(db, 'sheet_items', item.id), {
@@ -951,6 +1126,16 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         showNotice(`Linha "${item.produto}" restaurada.`);
+        void recordChangeLog({
+          category: 'undo',
+          action: 'restore',
+          targetId: item.id,
+          targetLabel: item.produto,
+          field: 'Restaurar linha',
+          beforeValue: '',
+          afterValue: item.produto,
+          description: `Desfez exclusão e restaurou o item "${item.produto}"`,
+        });
       } else if (lastAction.type === 'update') {
         const updates: Record<string, unknown> = {
           [lastAction.field]: lastAction.oldValue,
@@ -963,6 +1148,16 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         }
         await updateDoc(doc(db, 'sheet_items', lastAction.itemId), updates);
         showNotice(`Alteração em "${lastAction.produtoLabel}" desfeita.`);
+        void recordChangeLog({
+          category: 'undo',
+          action: 'restore',
+          targetId: lastAction.itemId,
+          targetLabel: lastAction.produtoLabel,
+          field: FIELD_LABELS[lastAction.field],
+          beforeValue: lastAction.newValue,
+          afterValue: lastAction.oldValue,
+          description: `Desfez alteração de ${FIELD_LABELS[lastAction.field]} em "${lastAction.produtoLabel}" (voltou para "${lastAction.oldValue || '—'}")`,
+        });
       } else {
         for (let i = 0; i < lastAction.changes.length; i += 450) {
           const chunk = lastAction.changes.slice(i, i + 450);
@@ -982,6 +1177,16 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           await batch.commit();
         }
         showNotice(`Edição em lote de ${lastAction.changes.length} itens desfeita.`);
+        void recordChangeLog({
+          category: 'undo',
+          action: 'restore',
+          targetId: '',
+          targetLabel: `${lastAction.changes.length} itens`,
+          field: FIELD_LABELS[lastAction.field],
+          beforeValue: '',
+          afterValue: '',
+          description: `Desfez edição em lote de ${FIELD_LABELS[lastAction.field]} em ${lastAction.changes.length} itens`,
+        });
       }
 
       setUndoStack((prev) => prev.slice(0, -1));
@@ -1003,7 +1208,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     } finally {
       historyBusyRef.current = false;
     }
-  }, [user, canEdit, undoStack, showNotice]);
+  }, [user, canEdit, undoStack, showNotice, recordChangeLog]);
 
   const redo = useCallback(async () => {
     if (!user || !canEdit || !db || historyBusyRef.current) return;
@@ -1038,9 +1243,29 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         showNotice(`Adição de "${item.produto}" refeita.`);
+        void recordChangeLog({
+          category: 'redo',
+          action: 'restore',
+          targetId: item.id,
+          targetLabel: item.produto,
+          field: 'Refazer adição',
+          beforeValue: '',
+          afterValue: item.produto,
+          description: `Refez a adição do item "${item.produto}"`,
+        });
       } else if (nextAction.type === 'delete') {
         await deleteDoc(doc(db, 'sheet_items', nextAction.item.id));
         showNotice(`Exclusão de "${nextAction.item.produto}" refeita.`, true);
+        void recordChangeLog({
+          category: 'redo',
+          action: 'delete',
+          targetId: nextAction.item.id,
+          targetLabel: nextAction.item.produto,
+          field: 'Refazer exclusão',
+          beforeValue: nextAction.item.produto,
+          afterValue: '',
+          description: `Refez a exclusão do item "${nextAction.item.produto}"`,
+        });
       } else if (nextAction.type === 'update') {
         const updates: Record<string, unknown> = {
           [nextAction.field]: nextAction.newValue,
@@ -1053,6 +1278,16 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         }
         await updateDoc(doc(db, 'sheet_items', nextAction.itemId), updates);
         showNotice(`Alteração em "${nextAction.produtoLabel}" refeita.`);
+        void recordChangeLog({
+          category: 'redo',
+          action: 'restore',
+          targetId: nextAction.itemId,
+          targetLabel: nextAction.produtoLabel,
+          field: FIELD_LABELS[nextAction.field],
+          beforeValue: nextAction.oldValue,
+          afterValue: nextAction.newValue,
+          description: `Refez alteração de ${FIELD_LABELS[nextAction.field]} em "${nextAction.produtoLabel}" (para "${nextAction.newValue || '—'}")`,
+        });
       } else {
         for (let i = 0; i < nextAction.changes.length; i += 450) {
           const chunk = nextAction.changes.slice(i, i + 450);
@@ -1072,6 +1307,16 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           await batch.commit();
         }
         showNotice(`Edição em lote de ${nextAction.changes.length} itens refeita.`);
+        void recordChangeLog({
+          category: 'redo',
+          action: 'restore',
+          targetId: '',
+          targetLabel: `${nextAction.changes.length} itens`,
+          field: FIELD_LABELS[nextAction.field],
+          beforeValue: '',
+          afterValue: '',
+          description: `Refez edição em lote de ${FIELD_LABELS[nextAction.field]} em ${nextAction.changes.length} itens`,
+        });
       }
 
       setRedoStack((prev) => prev.slice(0, -1));
@@ -1093,7 +1338,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     } finally {
       historyBusyRef.current = false;
     }
-  }, [user, canEdit, redoStack, showNotice]);
+  }, [user, canEdit, redoStack, showNotice, recordChangeLog]);
 
   // 9b. Standalone Notepad Blocks CRUD
   const addNotepadBlock = useCallback(
@@ -1134,13 +1379,23 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        void recordChangeLog({
+          category: 'note',
+          action: 'create',
+          targetId: noteId,
+          targetLabel: cleanTitle || 'Sem título',
+          field: 'Bloco de Notas',
+          beforeValue: '',
+          afterValue: cleanTitle || cleanContent.slice(0, 120),
+          description: `Criou anotação "${cleanTitle || 'Sem título'}"${cleanLinkedItemId ? ' vinculada a um item da planilha' : ''}`,
+        });
         return noteId;
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `notepad_blocks/${noteId}`);
         return null;
       }
     },
-    [user, canEdit]
+    [user, canEdit, recordChangeLog]
   );
 
   const updateNotepadBlock = useCallback(
@@ -1183,23 +1438,52 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
 
       try {
         await updateDoc(doc(db, 'notepad_blocks', noteId), firestoreUpdates);
+        const noteLabel = nextTitle || existing.title || 'Sem título';
+        const onlyPinChanged =
+          updates.pinned !== undefined &&
+          updates.title === undefined &&
+          updates.content === undefined &&
+          updates.color === undefined;
+        void recordChangeLog({
+          category: 'note',
+          action: 'update',
+          targetId: noteId,
+          targetLabel: noteLabel,
+          field: onlyPinChanged ? 'Fixar bloco' : 'Anotação',
+          beforeValue: onlyPinChanged ? (existing.pinned ? 'Fixado' : 'Normal') : '',
+          afterValue: onlyPinChanged ? (updates.pinned ? 'Fixado' : 'Normal') : '',
+          description: onlyPinChanged
+            ? `${updates.pinned ? 'Fixou' : 'Desafixou'} a anotação "${noteLabel}"`
+            : `Editou a anotação "${noteLabel}"`,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `notepad_blocks/${noteId}`);
       }
     },
-    [user, canEdit, notes]
+    [user, canEdit, notes, recordChangeLog]
   );
 
   const deleteNotepadBlock = useCallback(
     async (noteId: string) => {
       if (!user || !canEdit || !db) return;
+      const existing = notes.find((n) => n.id === noteId);
       try {
         await deleteDoc(doc(db, 'notepad_blocks', noteId));
+        void recordChangeLog({
+          category: 'note',
+          action: 'delete',
+          targetId: noteId,
+          targetLabel: existing?.title || 'Sem título',
+          field: 'Bloco de Notas',
+          beforeValue: existing?.title || '',
+          afterValue: '',
+          description: `Excluiu a anotação "${existing?.title || 'Sem título'}"`,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `notepad_blocks/${noteId}`);
       }
     },
-    [user, canEdit]
+    [user, canEdit, notes, recordChangeLog]
   );
 
   // 10. Configurable Lists CRUD (Material, Produto/peça, Tamanho, Situação)
@@ -1254,8 +1538,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses,
         statusColors: lists.statusColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'create',
+        targetId: '',
+        targetLabel: 'Lista: Materiais',
+        field: 'Material',
+        beforeValue: '',
+        afterValue: clean,
+        description: `Adicionou material "${clean}" à lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const removeMaterialOption = useCallback(
@@ -1267,8 +1561,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses,
         statusColors: lists.statusColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'delete',
+        targetId: '',
+        targetLabel: 'Lista: Materiais',
+        field: 'Material',
+        beforeValue: name,
+        afterValue: '',
+        description: `Removeu material "${name}" da lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const addProductTypeOption = useCallback(
@@ -1283,8 +1587,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses,
         statusColors: lists.statusColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'create',
+        targetId: '',
+        targetLabel: 'Lista: Produtos/peças',
+        field: 'Produto/peça',
+        beforeValue: '',
+        afterValue: clean,
+        description: `Adicionou produto/peça "${clean}" à lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const removeProductTypeOption = useCallback(
@@ -1296,8 +1610,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses,
         statusColors: lists.statusColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'delete',
+        targetId: '',
+        targetLabel: 'Lista: Produtos/peças',
+        field: 'Produto/peça',
+        beforeValue: name,
+        afterValue: '',
+        description: `Removeu produto/peça "${name}" da lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const addSizeOption = useCallback(
@@ -1312,8 +1636,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses,
         statusColors: lists.statusColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'create',
+        targetId: '',
+        targetLabel: 'Lista: Tamanhos',
+        field: 'Tamanho',
+        beforeValue: '',
+        afterValue: clean,
+        description: `Adicionou tamanho "${clean}" à lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const removeSizeOption = useCallback(
@@ -1325,8 +1659,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses,
         statusColors: lists.statusColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'delete',
+        targetId: '',
+        targetLabel: 'Lista: Tamanhos',
+        field: 'Tamanho',
+        beforeValue: name,
+        afterValue: '',
+        description: `Removeu tamanho "${name}" da lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const addStatusOption = useCallback(
@@ -1348,14 +1692,25 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           [clean]: validHex,
         },
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'create',
+        targetId: '',
+        targetLabel: 'Lista: Situações',
+        field: 'Situação',
+        beforeValue: '',
+        afterValue: `${clean} (${validHex})`,
+        description: `Adicionou situação "${clean}" com cor ${validHex}`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const updateStatusColor = useCallback(
     async (name: string, color: string) => {
       const clean = name.trim().toUpperCase();
       if (!clean || !/^#[0-9a-fA-F]{6}$/.test(color)) return;
+      const prevColor = lists.statusColors[clean] || '';
       await saveLists({
         materials: lists.materials,
         productTypes: lists.productTypes,
@@ -1366,8 +1721,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           [clean]: color,
         },
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'update',
+        targetId: '',
+        targetLabel: `Situação: ${clean}`,
+        field: 'Cor da situação',
+        beforeValue: prevColor,
+        afterValue: color,
+        description: `Alterou a cor da situação "${clean}" para ${color}`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   const removeStatusOption = useCallback(
@@ -1382,8 +1747,18 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         statuses: lists.statuses.filter((s) => s !== name),
         statusColors: nextColors,
       });
+      void recordChangeLog({
+        category: 'list',
+        action: 'delete',
+        targetId: '',
+        targetLabel: 'Lista: Situações',
+        field: 'Situação',
+        beforeValue: name,
+        afterValue: '',
+        description: `Removeu situação "${name}" da lista`,
+      });
     },
-    [lists, saveLists]
+    [lists, saveLists, recordChangeLog]
   );
 
   // 11. Admin Access Control CRUD
@@ -1400,11 +1775,22 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       try {
         const snap = await getDoc(ref);
         if (snap.exists()) {
+          const prevRole = (snap.data() as Partial<AccessGrant>).role ?? '';
           await updateDoc(ref, {
             displayName: cleanName,
             role,
             addedBy: user.uid,
             updatedAt: serverTimestamp(),
+          });
+          void recordChangeLog({
+            category: 'admin',
+            action: 'update',
+            targetId: '',
+            targetLabel: cleanName,
+            field: 'Permissão',
+            beforeValue: prevRole,
+            afterValue: role,
+            description: `Alterou permissão de "${cleanName}" de "${prevRole || '—'}" para "${role}"`,
           });
         } else {
           await setDoc(ref, {
@@ -1415,24 +1801,46 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          void recordChangeLog({
+            category: 'admin',
+            action: 'create',
+            targetId: '',
+            targetLabel: cleanName,
+            field: 'Permissão',
+            beforeValue: '',
+            afterValue: role,
+            description: `Liberou acesso (${role}) para "${cleanName}"`,
+          });
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `access_grants/${emailKey}`);
       }
     },
-    [user, isAdmin]
+    [user, isAdmin, recordChangeLog]
   );
 
   const removeAccessGrant = useCallback(
     async (emailKey: string) => {
       if (!user || !isAdmin || !db) return;
+      const existing = accessGrants.find((g) => g.id === emailKey);
+      const label = existing?.displayName || emailKey.split('@')[0] || 'Usuário';
       try {
         await deleteDoc(doc(db, 'access_grants', emailKey));
+        void recordChangeLog({
+          category: 'admin',
+          action: 'delete',
+          targetId: '',
+          targetLabel: label,
+          field: 'Permissão',
+          beforeValue: existing?.role || '',
+          afterValue: '',
+          description: `Removeu permissão de acesso de "${label}"`,
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `access_grants/${emailKey}`);
       }
     },
-    [user, isAdmin]
+    [user, isAdmin, accessGrants, recordChangeLog]
   );
 
   const approveAccessRequest = useCallback(
@@ -1479,6 +1887,8 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     itemsLoading,
     notes,
     notesLoading,
+    changeLogs,
+    changeLogsLoading,
     lists,
     presence,
     textDisplayMode,

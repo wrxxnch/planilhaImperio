@@ -8,11 +8,12 @@ import { NotepadView } from './components/NotepadView';
 import { ListsManagerView } from './components/ListsManagerView';
 import { AdminPanelView } from './components/AdminPanelView';
 import { HowToUseView } from './components/HowToUseView';
+import { ChangeLogsView } from './components/ChangeLogsView';
 import { formatPtBrDateTime } from './data/seedData';
 import { isFirebaseConfigured, missingConfigFields } from './lib/firebase';
 import { LIMITS, type EffectiveRole, type SheetItem } from './types/sheet';
 
-type TabKey = 'sheet' | 'notes' | 'lists' | 'guide' | 'admin';
+type TabKey = 'sheet' | 'notes' | 'logs' | 'lists' | 'guide' | 'admin';
 
 function getRoleLabel(role: EffectiveRole): string {
   switch (role) {
@@ -153,6 +154,7 @@ function WorkspaceShell() {
       key: 'notes',
       label: notes.length > 0 ? `Blocos de Notas (${notes.length})` : 'Blocos de Notas',
     },
+    { key: 'logs', label: 'Log de Alterações' },
     { key: 'lists', label: 'Listas' },
     { key: 'guide', label: 'Como usar' },
     {
@@ -236,6 +238,12 @@ function WorkspaceShell() {
             targetNoteId={highlightNoteId}
             onClearTargetNote={() => setHighlightNoteId(null)}
             onGoToSheetItem={handleGoToSheetItem}
+          />
+        )}
+        {activeTab === 'logs' && (
+          <ChangeLogsView
+            onGoToSheetItem={handleGoToSheetItem}
+            onOpenNote={handleOpenItemNote}
           />
         )}
         {activeTab === 'lists' && <ListsManagerView />}

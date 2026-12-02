@@ -40,6 +40,11 @@ export function HowToUseView() {
       detail:
         'Clique no botão pequeno de anotação na linha do item para criar um bloco em "Blocos de Notas" com data/hora e nome do item/produto. Itens que possuem anotação exibem um alfinete amarelo ao lado do nome: clique nele para ir direto à anotação, e use "Ir para item #... na lista" no bloco de notas para voltar ao item na planilha. Em "Nome longo", cada usuário escolhe localmente entre Quebra de linha ou Rolante (marquee).',
     },
+    {
+      topic: 'Log de Alterações e sessão salva',
+      detail:
+        'A aba "Log de Alterações" registra automaticamente quem fez cada mudança, a data e hora exata e os valores anteriores e novos (com filtros por usuário, tipo e data). Sua sessão Google permanece salva localmente para evitar novos logins ao recarregar ou reabrir a página até você clicar em "Sair".',
+    },
   ];
 
   const colorRules = [

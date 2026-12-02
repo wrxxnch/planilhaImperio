@@ -186,6 +186,32 @@ service cloud.firestore {
         data.lastSeen is timestamp;
     }
 
+    function isValidChangeLog(data) {
+      return data.keys().hasAll([
+          'userUid', 'userName', 'dateTimeLabel', 'category', 'action',
+          'targetId', 'targetLabel', 'field', 'beforeValue', 'afterValue',
+          'description', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userUid', 'userName', 'dateTimeLabel', 'category', 'action',
+          'targetId', 'targetLabel', 'field', 'beforeValue', 'afterValue',
+          'description', 'createdAt'
+        ]) &&
+        data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.dateTimeLabel is string && data.dateTimeLabel.size() >= 1 && data.dateTimeLabel.size() <= 30 &&
+        data.category is string && data.category in ['item', 'batch', 'note', 'list', 'undo', 'redo', 'admin'] &&
+        data.action is string && data.action in ['create', 'update', 'delete', 'batch_update', 'restore'] &&
+        data.targetId is string && data.targetId.size() <= 128 &&
+        (data.targetId == '' || isValidId(data.targetId)) &&
+        data.targetLabel is string && data.targetLabel.size() <= 200 &&
+        data.field is string && data.field.size() <= 60 &&
+        data.beforeValue is string && data.beforeValue.size() <= 300 &&
+        data.afterValue is string && data.afterValue.size() <= 300 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Access Grants (RBAC)
@@ -347,6 +373,20 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && (
         isAdmin() || (isEmailVerified() && request.auth.uid == userId)
       );
+    }
+
+    // 6. Change Logs (Immutable audit history of alterations)
+    match /change_logs/{logId} {
+      allow get: if isValidId(logId) && hasViewerAccess();
+      allow list: if isAdmin() || hasViewerAccess();
+      allow create: if isEmailVerified() &&
+        isValidId(logId) &&
+        isValidChangeLog(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        hasEditorAccess();
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
     }
   }
 }
