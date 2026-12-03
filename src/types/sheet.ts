@@ -32,7 +32,9 @@ export const LIMITS = {
 
 export type TextDisplayMode = 'wrap' | 'marquee';
 
-export type NotepadColor = 'slate' | 'amber' | 'blue' | 'emerald' | 'rose';
+export type NotepadPresetColor = 'slate' | 'amber' | 'blue' | 'emerald' | 'rose' | 'red';
+
+export type NotepadColor = NotepadPresetColor | (string & {});
 
 export interface AccessGrant {
   id: string; // lowercase email
@@ -111,6 +113,13 @@ export type ChangeLogCategory = 'item' | 'batch' | 'note' | 'list' | 'undo' | 'r
 
 export type ChangeLogAction = 'create' | 'update' | 'delete' | 'batch_update' | 'restore';
 
+export interface BatchChangeLogDetail {
+  itemId: string;
+  itemLabel: string;
+  beforeValue: string;
+  afterValue: string;
+}
+
 export interface ChangeLogEntry {
   id: string;
   userUid: string;
@@ -124,5 +133,6 @@ export interface ChangeLogEntry {
   beforeValue: string;
   afterValue: string;
   description: string;
+  batchDetails?: BatchChangeLogDetail[];
   createdAt?: { seconds: number; nanoseconds: number } | unknown;
 }

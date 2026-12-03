@@ -29,6 +29,7 @@ import {
   type AccessGrant,
   type AccessRequest,
   type AccessRole,
+  type BatchChangeLogDetail,
   type ChangeLogAction,
   type ChangeLogCategory,
   type ChangeLogEntry,
@@ -159,11 +160,22 @@ type EditableSheetField =
 
 type BatchUpdateChange = {
   itemId: string;
+  itemLabel: string;
   oldValue: string;
   newValue: string;
   oldStatusUpdatedAt: string;
   newStatusUpdatedAt: string;
 };
+
+const VALID_NOTE_PRESET_COLORS = new Set(['slate', 'amber', 'blue', 'emerald', 'rose', 'red']);
+
+function sanitizeNotepadColor(color?: string): NotepadColor {
+  if (!color) return 'slate';
+  const trimmed = color.trim();
+  if (VALID_NOTE_PRESET_COLORS.has(trimmed)) return trimmed;
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  return 'slate';
+}
 
 type HistoryAction =
   | { type: 'create'; item: SheetItem }
@@ -559,6 +571,19 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       (snapshot) => {
         const nextLogs: ChangeLogEntry[] = snapshot.docs.map((d) => {
           const data = d.data() as Omit<ChangeLogEntry, 'id'>;
+          const rawBatchDetails = (data as { batchDetails?: unknown }).batchDetails;
+          const batchDetails: BatchChangeLogDetail[] | undefined = Array.isArray(rawBatchDetails)
+            ? rawBatchDetails
+                .filter((item): item is Record<string, unknown> =>
+                  Boolean(item && typeof item === 'object')
+                )
+                .map((item) => ({
+                  itemId: typeof item.itemId === 'string' ? item.itemId : '',
+                  itemLabel: typeof item.itemLabel === 'string' ? item.itemLabel : '',
+                  beforeValue: typeof item.beforeValue === 'string' ? item.beforeValue : '',
+                  afterValue: typeof item.afterValue === 'string' ? item.afterValue : '',
+                }))
+            : undefined;
           return {
             id: d.id,
             userUid: data.userUid ?? '',
@@ -572,6 +597,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             beforeValue: data.beforeValue ?? '',
             afterValue: data.afterValue ?? '',
             description: data.description ?? '',
+            ...(batchDetails && batchDetails.length > 0 ? { batchDetails } : {}),
             createdAt: data.createdAt,
           };
         });
@@ -774,6 +800,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       beforeValue?: string;
       afterValue?: string;
       description: string;
+      batchDetails?: BatchChangeLogDetail[];
     }) => {
       if (!user || !canEdit || !db) return;
       const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -786,6 +813,14 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       const safeTargetId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawTargetId) ? rawTargetId : '';
       const safeDescription =
         entry.description.trim().slice(0, LIMITS.LOG_DESCRIPTION_MAX) || 'Alteração registrada';
+      const safeBatchDetails = entry.batchDetails
+        ? entry.batchDetails.slice(0, 200).map((detail) => ({
+            itemId: detail.itemId.trim().slice(0, LIMITS.LINKED_ITEM_ID_MAX),
+            itemLabel: detail.itemLabel.trim().slice(0, LIMITS.LOG_TARGET_LABEL_MAX),
+            beforeValue: detail.beforeValue.slice(0, LIMITS.LOG_VALUE_MAX),
+            afterValue: detail.afterValue.slice(0, LIMITS.LOG_VALUE_MAX),
+          }))
+        : [];
 
       try {
         await setDoc(doc(db, 'change_logs', logId), {
@@ -800,6 +835,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           beforeValue: (entry.beforeValue ?? '').slice(0, LIMITS.LOG_VALUE_MAX),
           afterValue: (entry.afterValue ?? '').slice(0, LIMITS.LOG_VALUE_MAX),
           description: safeDescription,
+          ...(safeBatchDetails.length > 0 ? { batchDetails: safeBatchDetails } : {}),
           createdAt: serverTimestamp(),
         });
       } catch (error) {
@@ -1034,6 +1070,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         }
         changes.push({
           itemId: item.id,
+          itemLabel: `#${item.rowOrder} · ${item.produto}`.slice(0, LIMITS.LOG_TARGET_LABEL_MAX),
           oldValue: item[field],
           newValue: resolved,
           oldStatusUpdatedAt: item.statusUpdatedAt || '',
@@ -1072,6 +1109,12 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           beforeValue: '',
           afterValue: value,
           description: `Editou ${FIELD_LABELS[field]} em lote em ${changes.length} ${changes.length === 1 ? 'item' : 'itens'} (valor aplicado: "${value || '—'}")`,
+          batchDetails: changes.map((ch) => ({
+            itemId: ch.itemId,
+            itemLabel: ch.itemLabel,
+            beforeValue: ch.oldValue,
+            afterValue: ch.newValue,
+          })),
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, 'sheet_items');
@@ -1186,6 +1229,12 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           beforeValue: '',
           afterValue: '',
           description: `Desfez edição em lote de ${FIELD_LABELS[lastAction.field]} em ${lastAction.changes.length} itens`,
+          batchDetails: lastAction.changes.map((ch) => ({
+            itemId: ch.itemId,
+            itemLabel: ch.itemLabel,
+            beforeValue: ch.newValue,
+            afterValue: ch.oldValue,
+          })),
         });
       }
 
@@ -1316,6 +1365,12 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           beforeValue: '',
           afterValue: '',
           description: `Refez edição em lote de ${FIELD_LABELS[nextAction.field]} em ${nextAction.changes.length} itens`,
+          batchDetails: nextAction.changes.map((ch) => ({
+            itemId: ch.itemId,
+            itemLabel: ch.itemLabel,
+            beforeValue: ch.oldValue,
+            afterValue: ch.newValue,
+          })),
         });
       }
 
@@ -1359,7 +1414,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
         0,
         LIMITS.DISPLAY_NAME_MAX
       );
-      const color: NotepadColor = payload.color ?? 'slate';
+      const color: NotepadColor = sanitizeNotepadColor(payload.color);
       const pinned = Boolean(payload.pinned);
       const cleanLinkedItemId = (payload.linkedItemId ?? '')
         .trim()
@@ -1428,7 +1483,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       };
       if (updates.title !== undefined) firestoreUpdates.title = nextTitle;
       if (updates.content !== undefined) firestoreUpdates.content = nextContent;
-      if (updates.color !== undefined) firestoreUpdates.color = updates.color;
+      if (updates.color !== undefined) firestoreUpdates.color = sanitizeNotepadColor(updates.color);
       if (updates.pinned !== undefined) firestoreUpdates.pinned = updates.pinned;
       if (updates.linkedItemId !== undefined) {
         firestoreUpdates.linkedItemId = updates.linkedItemId

@@ -1,46 +1,132 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Check, Pencil, Pin, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Check,
+  Filter,
+  Palette,
+  Pencil,
+  Pin,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useSheet } from '../context/SheetContext';
 import { resolveLinkedItemForNote } from '../lib/noteLinks';
-import { LIMITS, type NotepadBlock, type NotepadColor } from '../types/sheet';
+import { LIMITS, type NotepadBlock, type NotepadColor, type NotepadPresetColor } from '../types/sheet';
 
-const COLOR_STYLES: Record<
-  NotepadColor,
-  { label: string; card: string; headerBorder: string; swatch: string }
-> = {
+interface PresetStyle {
+  label: string;
+  hex: string;
+  card: string;
+  headerBorder: string;
+  swatch: string;
+}
+
+const PRESET_STYLES: Record<NotepadPresetColor, PresetStyle> = {
   slate: {
     label: 'Branco',
+    hex: '#ffffff',
     card: 'bg-white border-slate-200',
     headerBorder: 'border-slate-200',
     swatch: 'bg-white border-slate-300',
   },
   amber: {
     label: 'Amarelo',
+    hex: '#fef3c7',
     card: 'bg-amber-50/80 border-amber-200',
     headerBorder: 'border-amber-200/80',
     swatch: 'bg-amber-200 border-amber-400',
   },
   blue: {
     label: 'Azul',
+    hex: '#e0f2fe',
     card: 'bg-sky-50/80 border-sky-200',
     headerBorder: 'border-sky-200/80',
     swatch: 'bg-sky-200 border-sky-400',
   },
+  rose: {
+    label: 'Vermelho',
+    hex: '#fecaca',
+    card: 'bg-red-50/85 border-red-200',
+    headerBorder: 'border-red-200/80',
+    swatch: 'bg-red-300 border-red-500',
+  },
+  red: {
+    label: 'Vermelho',
+    hex: '#fecaca',
+    card: 'bg-red-50/85 border-red-200',
+    headerBorder: 'border-red-200/80',
+    swatch: 'bg-red-300 border-red-500',
+  },
   emerald: {
     label: 'Verde',
+    hex: '#d1fae5',
     card: 'bg-emerald-50/80 border-emerald-200',
     headerBorder: 'border-emerald-200/80',
     swatch: 'bg-emerald-200 border-emerald-400',
   },
-  rose: {
-    label: 'Rosa',
-    card: 'bg-rose-50/80 border-rose-200',
-    headerBorder: 'border-rose-200/80',
-    swatch: 'bg-rose-200 border-rose-400',
-  },
 };
 
-const COLOR_OPTIONS: NotepadColor[] = ['slate', 'amber', 'blue', 'emerald', 'rose'];
+const COLOR_OPTIONS: NotepadPresetColor[] = ['slate', 'amber', 'blue', 'rose', 'emerald'];
+
+function isHexColor(color: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(color);
+}
+
+function isDarkHex(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance < 0.55;
+}
+
+function colorToPickerHex(color: string): string {
+  if (isHexColor(color)) return color;
+  if (color in PRESET_STYLES) return PRESET_STYLES[color as NotepadPresetColor].hex;
+  return '#ffffff';
+}
+
+function resolveNoteVisual(color: string) {
+  if (color in PRESET_STYLES) {
+    const preset = PRESET_STYLES[color as NotepadPresetColor];
+    return {
+      isCustom: false,
+      isDark: false,
+      cardClass: preset.card,
+      headerBorderClass: preset.headerBorder,
+      cardStyle: undefined as React.CSSProperties | undefined,
+      dividerStyle: undefined as React.CSSProperties | undefined,
+    };
+  }
+  if (isHexColor(color)) {
+    const dark = isDarkHex(color);
+    return {
+      isCustom: true,
+      isDark: dark,
+      cardClass: '',
+      headerBorderClass: '',
+      cardStyle: {
+        backgroundColor: color,
+        borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.18)',
+      } as React.CSSProperties,
+      dividerStyle: {
+        borderColor: dark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(15, 23, 42, 0.14)',
+      } as React.CSSProperties,
+    };
+  }
+  const fallback = PRESET_STYLES.slate;
+  return {
+    isCustom: false,
+    isDark: false,
+    cardClass: fallback.card,
+    headerBorderClass: fallback.headerBorder,
+    cardStyle: undefined as React.CSSProperties | undefined,
+    dividerStyle: undefined as React.CSSProperties | undefined,
+  };
+}
 
 function formatTimestamp(ts: NotepadBlock['updatedAt']): string {
   if (!ts || typeof ts !== 'object' || !('seconds' in ts)) return 'Agora';
@@ -51,6 +137,65 @@ function formatTimestamp(ts: NotepadBlock['updatedAt']): string {
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(
     d.getHours()
   )}:${pad(d.getMinutes())}`;
+}
+
+interface ColorSelectorProps {
+  value: NotepadColor;
+  onChange: (color: NotepadColor) => void;
+  compact?: boolean;
+}
+
+function ColorSelector({ value, onChange, compact = false }: ColorSelectorProps) {
+  const customActive = isHexColor(value);
+  const swatchSize = compact ? 'w-3.5 h-3.5' : 'w-4 h-4';
+
+  return (
+    <div className="flex items-center gap-1.5 bg-white/85 border border-slate-200 rounded-lg px-2 py-1">
+      {COLOR_OPTIONS.map((c) => (
+        <button
+          key={c}
+          type="button"
+          onClick={() => onChange(c)}
+          title={`Cor: ${PRESET_STYLES[c].label}`}
+          aria-label={`Selecionar cor ${PRESET_STYLES[c].label}`}
+          className={`${swatchSize} rounded-full border cursor-pointer transition-transform ${
+            PRESET_STYLES[c].swatch
+          } ${value === c ? 'ring-2 ring-slate-900 scale-110' : 'opacity-80 hover:opacity-100'}`}
+        />
+      ))}
+
+      <span className="h-3.5 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+
+      <label
+        title="Escolher cor personalizada"
+        className={`relative inline-flex items-center justify-center ${
+          compact ? 'w-5 h-5' : 'w-6 h-5'
+        } rounded border cursor-pointer transition-transform ${
+          customActive
+            ? 'ring-2 ring-slate-900 border-slate-400 scale-105'
+            : 'border-slate-300 bg-white hover:bg-slate-50'
+        }`}
+        style={customActive ? { backgroundColor: value } : undefined}
+      >
+        <Palette
+          className={`w-3 h-3 pointer-events-none ${
+            customActive
+              ? isDarkHex(value)
+                ? 'text-white'
+                : 'text-slate-900'
+              : 'text-slate-600'
+          }`}
+        />
+        <input
+          type="color"
+          aria-label="Selecionar cor personalizada"
+          value={colorToPickerHex(value)}
+          onChange={(e) => onChange(e.target.value)}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+        />
+      </label>
+    </div>
+  );
 }
 
 interface NotepadViewProps {
@@ -79,6 +224,7 @@ export function NotepadView({
   } = useSheet();
 
   const [search, setSearch] = useState('');
+  const [itemFilterId, setItemFilterId] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
@@ -95,23 +241,35 @@ export function NotepadView({
   const [highlightedNoteId, setHighlightedNoteId] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const activeFilterItem = useMemo(
+    () => (itemFilterId ? items.find((i) => i.id === itemFilterId) ?? null : null),
+    [itemFilterId, items]
+  );
+
   const filteredNotes = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return notes;
-    return notes.filter(
-      (n) =>
+    return notes.filter((n) => {
+      if (itemFilterId) {
+        const resolved = resolveLinkedItemForNote(n, items);
+        const matchesItem = n.linkedItemId === itemFilterId || resolved?.id === itemFilterId;
+        if (!matchesItem) return false;
+      }
+      if (!q) return true;
+      return (
         n.title.toLowerCase().includes(q) ||
         n.content.toLowerCase().includes(q) ||
         n.updatedByName.toLowerCase().includes(q)
-    );
-  }, [notes, search]);
+      );
+    });
+  }, [notes, items, itemFilterId, search]);
 
   useEffect(() => {
     if (!initialEditNoteId || !canEdit) return;
     const target = notes.find((n) => n.id === initialEditNoteId);
     if (!target) return;
-    if (search.trim() && !filteredNotes.some((n) => n.id === initialEditNoteId)) {
-      setSearch('');
+    if (!filteredNotes.some((n) => n.id === initialEditNoteId)) {
+      if (itemFilterId) setItemFilterId(null);
+      if (search.trim()) setSearch('');
       return;
     }
     setEditingId(target.id);
@@ -132,7 +290,7 @@ export function NotepadView({
         el.setSelectionRange(len, len);
       }
     });
-  }, [initialEditNoteId, notes, filteredNotes, search, canEdit, onClearInitialEdit]);
+  }, [initialEditNoteId, notes, filteredNotes, search, itemFilterId, canEdit, onClearInitialEdit]);
 
   useEffect(() => {
     if (!targetNoteId || notesLoading) return;
@@ -141,8 +299,9 @@ export function NotepadView({
       onClearTargetNote?.();
       return;
     }
-    if (search.trim() && !filteredNotes.some((n) => n.id === targetNoteId)) {
-      setSearch('');
+    if (!filteredNotes.some((n) => n.id === targetNoteId)) {
+      if (itemFilterId) setItemFilterId(null);
+      if (search.trim()) setSearch('');
       return;
     }
     onClearTargetNote?.();
@@ -153,7 +312,7 @@ export function NotepadView({
         block: 'center',
       });
     });
-  }, [targetNoteId, notesLoading, notes, filteredNotes, search, onClearTargetNote]);
+  }, [targetNoteId, notesLoading, notes, filteredNotes, search, itemFilterId, onClearTargetNote]);
 
   useEffect(() => {
     if (!highlightedNoteId) return;
@@ -213,6 +372,8 @@ export function NotepadView({
     }
   };
 
+  const composerVisual = resolveNoteVisual(newColor);
+
   return (
     <div className="space-y-4">
       {/* Header & Controls */}
@@ -250,11 +411,39 @@ export function NotepadView({
         </div>
       </div>
 
+      {/* Active Per-Item Filter Banner */}
+      {itemFilterId && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-amber-950 min-w-0">
+            <Filter className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span className="truncate">
+              Mostrando apenas notas do item{' '}
+              <strong className="font-semibold">
+                {activeFilterItem
+                  ? `#${activeFilterItem.rowOrder} · ${activeFilterItem.produto}`
+                  : 'vinculado'}
+              </strong>{' '}
+              ({filteredNotes.length} {filteredNotes.length === 1 ? 'nota' : 'notas'})
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setItemFilterId(null)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-950 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+            Mostrar todas as notas
+          </button>
+        </div>
+      )}
+
       {/* Create Note Composer */}
       {canEdit && composerOpen && (
         <form
           onSubmit={(e) => void handleCreate(e)}
-          className={`border rounded-xl p-5 space-y-3 transition-colors ${COLOR_STYLES[newColor].card}`}
+          className={`border rounded-xl p-5 space-y-3 transition-colors ${composerVisual.cardClass}`}
+          style={composerVisual.cardStyle}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <input
@@ -264,24 +453,11 @@ export function NotepadView({
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder="Título da anotação (ex.: Recados de produção, Compras pendentes...)"
-              className="flex-1 min-w-[240px] px-3 py-2 text-sm font-semibold text-slate-900 bg-white/90 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="flex-1 min-w-[240px] px-3 py-2 text-sm font-semibold text-slate-900 bg-white/95 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
 
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="flex items-center gap-1.5 bg-white/80 border border-slate-200 rounded-lg px-2 py-1.5">
-                {COLOR_OPTIONS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setNewColor(c)}
-                    title={`Cor: ${COLOR_STYLES[c].label}`}
-                    aria-label={`Selecionar cor ${COLOR_STYLES[c].label}`}
-                    className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
-                      COLOR_STYLES[c].swatch
-                    } ${newColor === c ? 'ring-2 ring-slate-900 scale-110' : 'opacity-80 hover:opacity-100'}`}
-                  />
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <ColorSelector value={newColor} onChange={setNewColor} />
 
               <button
                 type="button"
@@ -304,11 +480,15 @@ export function NotepadView({
             value={newContent}
             onChange={(e) => setNewContent(e.target.value)}
             placeholder="Escreva aqui instruções, listas rápidas, observações gerais do dia..."
-            className="w-full px-3 py-2 text-sm text-slate-800 bg-white/90 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 resize-y leading-relaxed"
+            className="w-full px-3 py-2 text-sm text-slate-800 bg-white/95 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 resize-y leading-relaxed"
           />
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-500 tabular-nums">
+            <span
+              className={`text-[11px] tabular-nums ${
+                composerVisual.isDark ? 'text-white/80' : 'text-slate-500'
+              }`}
+            >
               {newContent.length}/{LIMITS.NOTE_CONTENT_MAX} caracteres
             </span>
             <div className="flex items-center gap-2">
@@ -345,16 +525,27 @@ export function NotepadView({
       ) : filteredNotes.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl py-14 px-6 text-center text-slate-500">
           <p className="text-sm font-medium text-slate-700">
-            {search.trim()
-              ? 'Nenhum bloco de notas encontrado para essa busca'
+            {itemFilterId || search.trim()
+              ? 'Nenhum bloco de notas encontrado para esse filtro'
               : 'Nenhum bloco de notas criado ainda'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            {canEdit
-              ? 'Crie um bloco de notas separado da planilha para recados, prioridades ou checklist rápido.'
-              : 'Quando um editor adicionar anotações, elas aparecerão aqui em tempo real.'}
+            {itemFilterId
+              ? 'Limpe o filtro do item para voltar a visualizar todos os blocos de notas.'
+              : canEdit
+                ? 'Crie um bloco de notas separado da planilha para recados, prioridades ou checklist rápido.'
+                : 'Quando um editor adicionar anotações, elas aparecerão aqui em tempo real.'}
           </p>
-          {canEdit && !composerOpen && !search.trim() && (
+          {itemFilterId && (
+            <button
+              type="button"
+              onClick={() => setItemFilterId(null)}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              Mostrar todas as notas
+            </button>
+          )}
+          {canEdit && !composerOpen && !search.trim() && !itemFilterId && (
             <button
               type="button"
               onClick={() => setComposerOpen(true)}
@@ -368,19 +559,23 @@ export function NotepadView({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
           {filteredNotes.map((note) => {
-            const style = COLOR_STYLES[note.color] || COLOR_STYLES.slate;
+            const visual = resolveNoteVisual(note.color);
+            const editVisual = resolveNoteVisual(editColor);
             const isEditing = editingId === note.id;
             const isHighlighted = highlightedNoteId === note.id;
             const linkedItem = resolveLinkedItemForNote(note, items);
+            const filterTargetId = linkedItem?.id || note.linkedItemId || '';
+            const isFilteringThisItem = Boolean(filterTargetId && itemFilterId === filterTargetId);
 
             if (isEditing && canEdit) {
               return (
                 <article
                   key={note.id}
                   id={`note-card-${note.id}`}
-                  className={`border rounded-xl p-4 space-y-3 shadow-sm ${COLOR_STYLES[editColor].card}`}
+                  className={`border rounded-xl p-4 space-y-3 shadow-sm ${editVisual.cardClass}`}
+                  style={editVisual.cardStyle}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <input
                       type="text"
                       autoFocus
@@ -388,21 +583,9 @@ export function NotepadView({
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
                       placeholder="Título..."
-                      className="flex-1 px-2.5 py-1.5 text-sm font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="flex-1 min-w-[140px] px-2.5 py-1.5 text-sm font-semibold text-slate-900 bg-white/95 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
-                    <div className="flex items-center gap-1 shrink-0">
-                      {COLOR_OPTIONS.map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setEditColor(c)}
-                          title={`Cor: ${COLOR_STYLES[c].label}`}
-                          className={`w-3.5 h-3.5 rounded-full border cursor-pointer ${
-                            COLOR_STYLES[c].swatch
-                          } ${editColor === c ? 'ring-2 ring-slate-900' : 'opacity-75'}`}
-                        />
-                      ))}
-                    </div>
+                    <ColorSelector value={editColor} onChange={setEditColor} compact />
                   </div>
 
                   <textarea
@@ -412,11 +595,15 @@ export function NotepadView({
                     value={editContent}
                     onChange={(e) => setEditContent(e.target.value)}
                     placeholder="Conteúdo da anotação..."
-                    className="w-full px-2.5 py-2 text-xs text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 resize-y leading-relaxed"
+                    className="w-full px-2.5 py-2 text-xs text-slate-800 bg-white/95 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 resize-y leading-relaxed"
                   />
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 tabular-nums">
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        editVisual.isDark ? 'text-white/80' : 'text-slate-500'
+                      }`}
+                    >
                       {editContent.length}/{LIMITS.NOTE_CONTENT_MAX}
                     </span>
                     <div className="flex items-center gap-1.5">
@@ -442,19 +629,28 @@ export function NotepadView({
               );
             }
 
+            const titleClass = visual.isDark ? 'text-white' : 'text-slate-900';
+            const contentClass = visual.isDark ? 'text-white/90' : 'text-slate-800';
+            const metaClass = visual.isDark ? 'text-white/75' : 'text-slate-500';
+            const actionIconClass = visual.isDark
+              ? 'text-white/75 hover:text-white'
+              : 'text-slate-500 hover:text-slate-900';
+
             return (
               <article
                 key={note.id}
                 id={`note-card-${note.id}`}
-                className={`border rounded-xl flex flex-col overflow-hidden transition-shadow hover:shadow-sm ${style.card} ${
-                  isHighlighted ? 'ring-2 ring-amber-400 shadow-md' : ''
-                }`}
+                className={`border rounded-xl flex flex-col overflow-hidden transition-shadow hover:shadow-sm ${
+                  visual.cardClass
+                } ${isHighlighted ? 'ring-2 ring-amber-400 shadow-md' : ''}`}
+                style={visual.cardStyle}
               >
                 <div
-                  className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${style.headerBorder}`}
+                  className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${visual.headerBorderClass}`}
+                  style={visual.dividerStyle}
                 >
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-sm font-semibold text-slate-900 break-words">
+                    <h2 className={`text-sm font-semibold break-words ${titleClass}`}>
                       {note.title || 'Sem título'}
                     </h2>
                   </div>
@@ -469,8 +665,10 @@ export function NotepadView({
                         title={note.pinned ? 'Desafixar bloco' : 'Fixar no topo'}
                         className={`p-1 rounded transition-colors cursor-pointer ${
                           note.pinned
-                            ? 'text-slate-900 bg-slate-900/10'
-                            : 'text-slate-400 hover:text-slate-800'
+                            ? visual.isDark
+                              ? 'text-white bg-white/20'
+                              : 'text-slate-900 bg-slate-900/10'
+                            : actionIconClass
                         }`}
                       >
                         <Pin className="w-3.5 h-3.5" />
@@ -480,7 +678,7 @@ export function NotepadView({
                         type="button"
                         onClick={() => startEditing(note)}
                         title="Editar bloco"
-                        className="p-1 text-slate-500 hover:text-slate-900 rounded transition-colors cursor-pointer"
+                        className={`p-1 rounded transition-colors cursor-pointer ${actionIconClass}`}
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -512,7 +710,11 @@ export function NotepadView({
                           type="button"
                           onClick={() => setConfirmDeleteId(note.id)}
                           title="Excluir bloco"
-                          className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
+                          className={`p-1 rounded transition-colors cursor-pointer ${
+                            visual.isDark
+                              ? 'text-white/75 hover:text-red-200'
+                              : 'text-slate-400 hover:text-red-600'
+                          }`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -522,14 +724,17 @@ export function NotepadView({
                 </div>
 
                 <div className="px-4 py-3.5 flex-1">
-                  <p className="text-xs text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                  <p
+                    className={`text-xs whitespace-pre-wrap break-words leading-relaxed ${contentClass}`}
+                  >
                     {note.content || '—'}
                   </p>
                 </div>
 
                 {(linkedItem || note.linkedItemId) && (
                   <div
-                    className={`px-4 py-2 border-t flex items-center justify-between gap-2 ${style.headerBorder}`}
+                    className={`px-4 py-2 border-t flex flex-wrap items-center gap-1.5 ${visual.headerBorderClass}`}
+                    style={visual.dividerStyle}
                   >
                     {linkedItem ? (
                       <button
@@ -545,15 +750,44 @@ export function NotepadView({
                         <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                       </button>
                     ) : (
-                      <span className="text-[11px] text-slate-400 italic">
+                      <span
+                        className={`text-[11px] italic ${
+                          visual.isDark ? 'text-white/70' : 'text-slate-400'
+                        }`}
+                      >
                         Item vinculado removido da planilha
                       </span>
+                    )}
+
+                    {filterTargetId && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setItemFilterId((prev) =>
+                            prev === filterTargetId ? null : filterTargetId
+                          )
+                        }
+                        title={
+                          isFilteringThisItem
+                            ? 'Mostrar todas as notas'
+                            : 'Filtrar para ver apenas notas deste item'
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                          isFilteringThisItem
+                            ? 'bg-amber-200 text-amber-950 border-amber-400 hover:bg-amber-300'
+                            : 'bg-white/95 text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Filter className="w-3 h-3 shrink-0" />
+                        {isFilteringThisItem ? 'Mostrar todas' : 'Ver notas deste item'}
+                      </button>
                     )}
                   </div>
                 )}
 
                 <div
-                  className={`px-4 py-2 border-t text-[11px] text-slate-500 flex items-center justify-between gap-2 ${style.headerBorder}`}
+                  className={`px-4 py-2 border-t text-[11px] flex items-center justify-between gap-2 ${visual.headerBorderClass} ${metaClass}`}
+                  style={visual.dividerStyle}
                 >
                   <span className="truncate">
                     {note.updatedByName?.split(' ')[0] || 'Colaborador'}

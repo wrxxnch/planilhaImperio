@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowUpRight, Download, History, Search } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronUp, Download, History, Search } from 'lucide-react';
 import { useSheet } from '../context/SheetContext';
 import { parsePtBrDateTime } from '../data/seedData';
 import type { ChangeLogCategory, ChangeLogEntry } from '../types/sheet';
@@ -74,6 +74,11 @@ export function ChangeLogsView({ onGoToSheetItem, onOpenNote }: ChangeLogsViewPr
   const [userFilter, setUserFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<LogCategoryFilter>('ALL');
   const [dateFilter, setDateFilter] = useState<LogDateFilter>('ALL');
+  const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
+
+  const toggleBatchExpanded = (logId: string) => {
+    setExpandedLogIds((prev) => ({ ...prev, [logId]: !prev[logId] }));
+  };
 
   const existingItemIds = useMemo(() => new Set(items.map((i) => i.id)), [items]);
   const existingNoteIds = useMemo(() => new Set(notes.map((n) => n.id)), [notes]);
@@ -161,8 +166,17 @@ export function ChangeLogsView({ onGoToSheetItem, onOpenNote }: ChangeLogsViewPr
       'Alteração',
     ];
     const escapeCsv = (val: string) => `"${String(val).replace(/"/g, '""')}"`;
-    const rows = filteredLogs.map((log) =>
-      [
+    const rows = filteredLogs.map((log) => {
+      const batchSummary =
+        log.batchDetails && log.batchDetails.length > 0
+          ? ` [${log.batchDetails
+              .map(
+                (d) =>
+                  `${d.itemLabel}: ${d.beforeValue || '—'} -> ${d.afterValue || '—'}`
+              )
+              .join('; ')}]`
+          : '';
+      return [
         formatLogDateTime(log),
         log.userName,
         CATEGORY_META[log.category]?.label || log.category,
@@ -170,11 +184,11 @@ export function ChangeLogsView({ onGoToSheetItem, onOpenNote }: ChangeLogsViewPr
         log.field,
         log.beforeValue,
         log.afterValue,
-        log.description,
+        `${log.description}${batchSummary}`,
       ]
         .map(escapeCsv)
-        .join(',')
-    );
+        .join(',');
+    });
     const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -372,6 +386,74 @@ export function ChangeLogsView({ onGoToSheetItem, onOpenNote }: ChangeLogsViewPr
                                 <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-mono break-all">
                                   {entry.afterValue || '—'}
                                 </span>
+                              </div>
+                            )}
+
+                            {entry.batchDetails && entry.batchDetails.length > 0 && (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleBatchExpanded(entry.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded transition-colors cursor-pointer"
+                                >
+                                  {expandedLogIds[entry.id] ? (
+                                    <>
+                                      <ChevronUp className="w-3 h-3" />
+                                      Ocultar alterações ({entry.batchDetails.length})
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ChevronDown className="w-3 h-3" />
+                                      Ver mais ({entry.batchDetails.length})
+                                    </>
+                                  )}
+                                </button>
+
+                                {expandedLogIds[entry.id] && (
+                                  <div className="mt-2 border border-slate-200 rounded-lg bg-slate-50/80 divide-y divide-slate-200 max-h-60 overflow-y-auto">
+                                    {entry.batchDetails.map((detail, idx) => {
+                                      const canJumpDetailItem =
+                                        Boolean(detail.itemId) &&
+                                        existingItemIds.has(detail.itemId) &&
+                                        Boolean(onGoToSheetItem);
+                                      return (
+                                        <div
+                                          key={`${entry.id}-${detail.itemId || idx}`}
+                                          className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                        >
+                                          <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                                            <span
+                                              className="font-medium text-slate-800 truncate max-w-[260px]"
+                                              title={detail.itemLabel}
+                                            >
+                                              {detail.itemLabel || 'Item'}
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono break-all">
+                                              {detail.beforeValue || '—'}
+                                            </span>
+                                            <span className="text-slate-400" aria-hidden="true">
+                                              →
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-mono break-all">
+                                              {detail.afterValue || '—'}
+                                            </span>
+                                          </div>
+
+                                          {canJumpDetailItem && (
+                                            <button
+                                              type="button"
+                                              onClick={() => onGoToSheetItem?.(detail.itemId)}
+                                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-blue-800 bg-white hover:bg-blue-50 border border-blue-200 rounded transition-colors cursor-pointer shrink-0"
+                                            >
+                                              Ver item
+                                              <ArrowUpRight className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>

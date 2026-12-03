@@ -206,8 +206,8 @@
         },
         "color": {
           "type": "string",
-          "description": "Color preset key for visual organization",
-          "enum": ["slate", "amber", "blue", "emerald", "rose"]
+          "description": "Color preset key (slate, amber, blue, emerald, rose, red) or hex color (#RRGGBB)",
+          "maxLength": 20
         },
         "pinned": {
           "type": "boolean",
@@ -398,6 +398,10 @@
           "description": "Human-readable summary of the change",
           "minLength": 1,
           "maxLength": 500
+        },
+        "batchDetails": {
+          "type": "array",
+          "description": "Optional list of per-item changes for batch updates (max 200)"
         },
         "createdAt": {
           "type": "string",
