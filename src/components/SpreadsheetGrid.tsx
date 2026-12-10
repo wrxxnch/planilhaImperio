@@ -4,9 +4,12 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
+  Copy,
   Download,
   Eye,
   EyeOff,
+  GripVertical,
+  ListOrdered,
   Pin,
   Plus,
   Redo2,
@@ -356,6 +359,8 @@ export function SpreadsheetGrid({
     updateSheetItemField,
     batchUpdateSheetItemsField,
     deleteSheetItem,
+    duplicateSheetItem,
+    reorderSheetItems,
     setActiveItemPresence,
     canUndo,
     canRedo,
@@ -376,6 +381,8 @@ export function SpreadsheetGrid({
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [creatingNoteId, setCreatingNoteId] = useState<string | null>(null);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const [pendingFocusItemId, setPendingFocusItemId] = useState<string | null>(null);
   const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
   const [quickOptionModal, setQuickOptionModal] = useState<{
     type: 'material' | 'productType' | 'size' | null;
@@ -388,9 +395,22 @@ export function SpreadsheetGrid({
   const [bulkApplying, setBulkApplying] = useState(false);
   const anchorRowIdRef = useRef<string | null>(null);
 
+  const [reorderMode, setReorderMode] = useState(false);
+  const [draftOrderIds, setDraftOrderIds] = useState<string[]>([]);
+  const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    itemId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+
   useEffect(() => {
     if (!canEdit) {
       setSelectedIds([]);
+      setReorderMode(false);
+      setDraftOrderIds([]);
+      setDraggingItemId(null);
+      setDropTarget(null);
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -399,12 +419,20 @@ export function SpreadsheetGrid({
         target instanceof HTMLElement &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
+      if (e.key === 'Escape' && reorderMode && !inTextInput && !savingOrder) {
+        setReorderMode(false);
+        setDraftOrderIds([]);
+        setDraggingItemId(null);
+        setDropTarget(null);
+        return;
+      }
+
       if (e.key === 'Escape' && selectedIds.length > 0 && !inTextInput) {
         setSelectedIds([]);
         return;
       }
 
-      if (inTextInput) return;
+      if (inTextInput || reorderMode) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
@@ -422,7 +450,7 @@ export function SpreadsheetGrid({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [canEdit, canUndo, canRedo, undo, redo, selectedIds.length]);
+  }, [canEdit, canUndo, canRedo, undo, redo, selectedIds.length, reorderMode, savingOrder]);
 
   const hasActiveFilters =
     search.trim() !== '' ||
@@ -585,26 +613,28 @@ export function SpreadsheetGrid({
   }, [notes, items]);
 
   useEffect(() => {
-    if (!targetItemId || itemsLoading) return;
-    const exists = items.some((i) => i.id === targetItemId);
+    const focusId = targetItemId || pendingFocusItemId;
+    if (!focusId || itemsLoading) return;
+    const exists = items.some((i) => i.id === focusId);
     if (!exists) {
-      onClearTargetItem?.();
+      if (targetItemId) onClearTargetItem?.();
       return;
     }
-    const isVisible = filteredItems.some((i) => i.id === targetItemId);
+    const isVisible = filteredItems.some((i) => i.id === focusId);
     if (!isVisible) {
       resetFiltersAndSort();
       return;
     }
-    onClearTargetItem?.();
-    setHighlightedItemId(targetItemId);
+    if (targetItemId) onClearTargetItem?.();
+    if (pendingFocusItemId === focusId) setPendingFocusItemId(null);
+    setHighlightedItemId(focusId);
     requestAnimationFrame(() => {
-      document.getElementById(`sheet-row-${targetItemId}`)?.scrollIntoView({
+      document.getElementById(`sheet-row-${focusId}`)?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
       });
     });
-  }, [targetItemId, itemsLoading, items, filteredItems, onClearTargetItem]);
+  }, [targetItemId, pendingFocusItemId, itemsLoading, items, filteredItems, onClearTargetItem]);
 
   useEffect(() => {
     if (!highlightedItemId) return;
@@ -613,6 +643,127 @@ export function SpreadsheetGrid({
     }, 3200);
     return () => window.clearTimeout(timer);
   }, [highlightedItemId]);
+
+  const sortedByOrderItems = useMemo(
+    () => [...items].sort((a, b) => a.rowOrder - b.rowOrder),
+    [items]
+  );
+
+  const uniqueOrderSlots = useMemo(() => {
+    const slots: number[] = [];
+    for (const item of sortedByOrderItems) {
+      const prev = slots[slots.length - 1];
+      slots.push(prev !== undefined && item.rowOrder <= prev ? prev + 1 : item.rowOrder);
+    }
+    return slots;
+  }, [sortedByOrderItems]);
+
+  const reorderRows = useMemo(() => {
+    if (!reorderMode) return [];
+    const itemMap = new Map(items.map((i) => [i.id, i]));
+    const seen = new Set<string>();
+    const ordered: SheetItem[] = [];
+    for (const id of draftOrderIds) {
+      const found = itemMap.get(id);
+      if (found && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(found);
+      }
+    }
+    for (const item of sortedByOrderItems) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        ordered.push(item);
+      }
+    }
+    return ordered;
+  }, [reorderMode, items, draftOrderIds, sortedByOrderItems]);
+
+  const hasOrderChanges = useMemo(() => {
+    if (!reorderMode || reorderRows.length !== sortedByOrderItems.length) return false;
+    return reorderRows.some((item, idx) => item.id !== sortedByOrderItems[idx]?.id);
+  }, [reorderMode, reorderRows, sortedByOrderItems]);
+
+  const enterReorderMode = () => {
+    if (!canEdit || sortedByOrderItems.length < 2) return;
+    resetFiltersAndSort();
+    setSelectedIds([]);
+    setConfirmDeleteId(null);
+    setDraftOrderIds(sortedByOrderItems.map((i) => i.id));
+    setDraggingItemId(null);
+    setDropTarget(null);
+    setReorderMode(true);
+  };
+
+  const cancelReorderMode = () => {
+    setReorderMode(false);
+    setDraftOrderIds([]);
+    setDraggingItemId(null);
+    setDropTarget(null);
+  };
+
+  const reorderDraftByDrop = (
+    sourceId: string,
+    targetId: string,
+    position: 'before' | 'after'
+  ) => {
+    if (sourceId === targetId) return;
+    setDraftOrderIds((prev) => {
+      const current = prev.length > 0 ? [...prev] : sortedByOrderItems.map((i) => i.id);
+      const fromIdx = current.indexOf(sourceId);
+      if (fromIdx === -1) return current;
+      const next = current.filter((id) => id !== sourceId);
+      const targetIdx = next.indexOf(targetId);
+      if (targetIdx === -1) return current;
+      const insertIdx = position === 'after' ? targetIdx + 1 : targetIdx;
+      next.splice(insertIdx, 0, sourceId);
+      return next;
+    });
+  };
+
+  const moveDraftItemByOffset = (itemId: string, delta: -1 | 1) => {
+    setDraftOrderIds((prev) => {
+      const current = prev.length > 0 ? [...prev] : sortedByOrderItems.map((i) => i.id);
+      const idx = current.indexOf(itemId);
+      if (idx === -1) return current;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= current.length) return current;
+      const next = [...current];
+      [next[idx], next[nextIdx]] = [next[nextIdx], next[idx]];
+      return next;
+    });
+  };
+
+  const handleSaveOrder = async () => {
+    if (savingOrder) return;
+    if (!hasOrderChanges) {
+      cancelReorderMode();
+      return;
+    }
+    setSavingOrder(true);
+    try {
+      await reorderSheetItems(reorderRows.map((i) => i.id));
+      cancelReorderMode();
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  const handleDuplicateItem = async (itemId: string) => {
+    if (!canEdit || duplicatingId || reorderMode) return;
+    setDuplicatingId(itemId);
+    try {
+      const newId = await duplicateSheetItem(itemId);
+      if (newId) {
+        setPendingFocusItemId(newId);
+      }
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
+
+  const displayItems = reorderMode ? reorderRows : filteredItems;
+  const isRowEditEnabled = canEdit && !reorderMode;
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const visibleSelectedCount = useMemo(
@@ -1009,7 +1160,7 @@ export function SpreadsheetGrid({
                   <button
                     type="button"
                     onClick={() => void undo()}
-                    disabled={!canUndo}
+                    disabled={!canUndo || reorderMode}
                     title="Desfazer última ação (Ctrl+Z)"
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0 border-r border-slate-200"
                   >
@@ -1019,7 +1170,7 @@ export function SpreadsheetGrid({
                   <button
                     type="button"
                     onClick={() => void redo()}
-                    disabled={!canRedo}
+                    disabled={!canRedo || reorderMode}
                     title="Refazer ação desfeita (Ctrl+Y)"
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -1030,8 +1181,24 @@ export function SpreadsheetGrid({
 
                 <button
                   type="button"
+                  onClick={() => (reorderMode ? cancelReorderMode() : enterReorderMode())}
+                  disabled={(!reorderMode && sortedByOrderItems.length < 2) || savingOrder}
+                  title="Ativar modo arrastável para reorganizar a ordem das linhas"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    reorderMode
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <ListOrdered className="w-3.5 h-3.5" />
+                  {reorderMode ? 'Editando ordem' : 'Editar ordem'}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setAddModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                  disabled={reorderMode}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                 >
                   <Plus className="w-4 h-4" />
                   Adicionar Item
@@ -1041,8 +1208,46 @@ export function SpreadsheetGrid({
           </div>
         </div>
 
+        {/* Reorder Mode Bar (inside sticky hero) */}
+        {canEdit && reorderMode && (
+          <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 text-xs text-slate-700">
+              <GripVertical className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>
+                <strong>Modo Editar Ordem:</strong> arraste qualquer linha para cima ou para baixo (ou use as setas ↑↓) e clique em{' '}
+                <strong>Salvar ordem</strong>.
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={cancelReorderMode}
+                disabled={savingOrder}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveOrder()}
+                disabled={savingOrder}
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {savingOrder
+                  ? 'Salvando...'
+                  : hasOrderChanges
+                    ? 'Salvar ordem'
+                    : 'Concluir'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Multi-selection Bulk Edit Bar (inside sticky hero) */}
-        {canEdit && selectedIds.length > 0 && (
+        {canEdit && !reorderMode && selectedIds.length > 0 && (
           <form
             onSubmit={(e) => void handleBulkApply(e)}
             className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5"
@@ -1214,7 +1419,7 @@ export function SpreadsheetGrid({
               <tr className="bg-slate-100 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
                 {(
                   [
-                    { key: 'rowOrder', label: '#', cls: 'w-16 text-right font-mono', def: 'asc' },
+                    { key: 'rowOrder', label: '#', cls: reorderMode ? 'w-28 text-right font-mono' : 'w-16 text-right font-mono', def: 'asc' },
                     { key: 'produto', label: 'A · Produto', cls: 'w-[240px] min-w-[200px] max-w-[280px]', def: 'asc' },
                     { key: 'situacao', label: 'B · Situação', cls: 'w-40', def: 'asc' },
                     { key: 'date', label: 'C · Data/hora', cls: 'w-44', def: 'desc' },
@@ -1233,7 +1438,7 @@ export function SpreadsheetGrid({
                           col.key === 'rowOrder' ? 'justify-between' : ''
                         }`}
                       >
-                        {col.key === 'rowOrder' && canEdit && (
+                        {col.key === 'rowOrder' && isRowEditEnabled && (
                           <input
                             type="checkbox"
                             aria-label="Selecionar todos os itens visíveis"
@@ -1247,9 +1452,12 @@ export function SpreadsheetGrid({
                         )}
                         <button
                           type="button"
+                          disabled={reorderMode}
                           onClick={() => toggleColumnSort(col.key, col.def)}
-                          title={`Ordenar por ${col.label}`}
-                          className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer select-none ${
+                          title={reorderMode ? 'Ordenação bloqueada no modo Editar Ordem' : `Ordenar por ${col.label}`}
+                          className={`inline-flex items-center gap-1 hover:text-slate-900 select-none ${
+                            reorderMode ? 'cursor-default opacity-80' : 'cursor-pointer'
+                          } ${
                             col.key === 'rowOrder' ? 'justify-end' : ''
                           } ${isActive ? 'text-slate-900 font-bold' : ''}`}
                         >
@@ -1277,7 +1485,7 @@ export function SpreadsheetGrid({
                     </td>
                   </tr>
                 ))
-              ) : filteredItems.length === 0 ? (
+              ) : displayItems.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-12 px-6 text-center text-slate-500">
                     <p className="text-sm font-medium text-slate-700">
@@ -1299,13 +1507,26 @@ export function SpreadsheetGrid({
                   </td>
                 </tr>
               ) : (
-                filteredItems.map((item) => {
-                  const isRowSelected = selectedSet.has(item.id);
+                displayItems.map((item, rowIdx) => {
+                  const isRowSelected = !reorderMode && selectedSet.has(item.id);
+                  const previewOrder = reorderMode
+                    ? (uniqueOrderSlots[rowIdx] ?? rowIdx + 1)
+                    : item.rowOrder;
+                  const orderChanged = reorderMode && previewOrder !== item.rowOrder;
+                  const isDraggingRow = reorderMode && draggingItemId === item.id;
+                  const dropLineClass =
+                    reorderMode && dropTarget?.itemId === item.id && draggingItemId !== item.id
+                      ? dropTarget.position === 'before'
+                        ? 'shadow-[inset_0_3px_0_0_#2563eb]'
+                        : 'shadow-[inset_0_-3px_0_0_#2563eb]'
+                      : '';
                   const rowTint = isRowSelected
                     ? 'bg-blue-50/70'
-                    : showConditional
-                      ? getRowTintStyle(item.situacao, item.dataHora)
-                      : 'bg-white';
+                    : orderChanged
+                      ? 'bg-blue-50/50'
+                      : showConditional
+                        ? getRowTintStyle(item.situacao, item.dataHora)
+                        : 'bg-white';
                   const statusStyle = showConditional
                     ? getStatusCellStyle(item.situacao)
                     : { bg: 'bg-white', text: 'text-slate-900', border: 'border-slate-200' };
@@ -1352,7 +1573,50 @@ export function SpreadsheetGrid({
                     <tr
                       key={item.id}
                       id={`sheet-row-${item.id}`}
-                      className={`${rowTint} hover:bg-slate-100/70 transition-colors ${
+                      draggable={reorderMode && !savingOrder}
+                      onDragStart={(e) => {
+                        if (!reorderMode || savingOrder) return;
+                        setDraggingItemId(item.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', item.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (!reorderMode || !draggingItemId || draggingItemId === item.id) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position =
+                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        setDropTarget((prev) =>
+                          prev?.itemId === item.id && prev.position === position
+                            ? prev
+                            : { itemId: item.id, position }
+                        );
+                      }}
+                      onDrop={(e) => {
+                        if (!reorderMode) return;
+                        e.preventDefault();
+                        const sourceId = draggingItemId || e.dataTransfer.getData('text/plain');
+                        if (!sourceId || sourceId === item.id) {
+                          setDropTarget(null);
+                          setDraggingItemId(null);
+                          return;
+                        }
+                        const position =
+                          dropTarget?.itemId === item.id ? dropTarget.position : 'before';
+                        reorderDraftByDrop(sourceId, item.id, position);
+                        setDropTarget(null);
+                        setDraggingItemId(null);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingItemId(null);
+                        setDropTarget(null);
+                      }}
+                      className={`${rowTint} ${
+                        reorderMode
+                          ? 'cursor-grab active:cursor-grabbing select-none hover:bg-blue-50/70'
+                          : 'hover:bg-slate-100/70'
+                      } transition-colors ${isDraggingRow ? 'opacity-45' : ''} ${dropLineClass} ${
                         isHighlightedRow
                           ? 'ring-2 ring-inset ring-amber-400 bg-amber-100/70'
                           : activePeers.length > 0
@@ -1360,10 +1624,10 @@ export function SpreadsheetGrid({
                             : ''
                       }`}
                     >
-                      {/* Row number + Multi-select checkbox */}
+                      {/* Row number + Multi-select checkbox OR Reorder handle */}
                       <td
                         onClick={(e) => {
-                          if (!canEdit) return;
+                          if (!isRowEditEnabled) return;
                           if ((e.target as HTMLElement).tagName === 'INPUT') return;
                           handleMultiSelect(
                             item.id,
@@ -1374,62 +1638,112 @@ export function SpreadsheetGrid({
                           );
                         }}
                         className={`py-1.5 px-2.5 text-right font-mono tabular-nums border-r border-slate-200 select-none ${
-                          canEdit ? 'cursor-pointer' : ''
-                        } ${isRowSelected ? 'text-blue-800 font-semibold' : 'text-slate-500'}`}
+                          reorderMode
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : isRowEditEnabled
+                              ? 'cursor-pointer'
+                              : ''
+                        } ${isRowSelected || orderChanged ? 'text-blue-800 font-semibold' : 'text-slate-500'}`}
                         title={
-                          canEdit
-                            ? 'Clique para selecionar (Shift ou Ctrl para seleção múltipla)'
-                            : undefined
+                          reorderMode
+                            ? 'Arraste esta linha para mudar a ordem'
+                            : isRowEditEnabled
+                              ? 'Clique para selecionar (Shift ou Ctrl para seleção múltipla)'
+                              : undefined
                         }
                       >
-                        <div className="flex items-center justify-between gap-1.5">
-                          {canEdit ? (
-                            <input
-                              type="checkbox"
-                              aria-label={`Selecionar linha ${item.rowOrder}`}
-                              checked={isRowSelected}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (e.shiftKey || e.ctrlKey || e.metaKey) {
-                                  handleMultiSelect(
-                                    item.id,
-                                    null,
-                                    e.shiftKey,
-                                    e.ctrlKey || e.metaKey
-                                  );
-                                }
-                              }}
-                              onChange={(e) => {
-                                if ((e.nativeEvent as MouseEvent).shiftKey) return;
-                                handleMultiSelect(item.id, null, false, false, true);
-                              }}
-                              className="w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer shrink-0"
-                            />
-                          ) : (
-                            <span />
-                          )}
-                          <span>{item.rowOrder}</span>
-                        </div>
+                        {reorderMode ? (
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="inline-flex items-center gap-0.5 text-slate-400">
+                              <GripVertical className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <button
+                                type="button"
+                                disabled={rowIdx === 0 || savingOrder}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moveDraftItemByOffset(item.id, -1);
+                                }}
+                                title="Mover linha para cima"
+                                aria-label={`Mover ${item.produto} para cima`}
+                                className="p-0.5 rounded hover:bg-slate-200 text-slate-600 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={rowIdx === displayItems.length - 1 || savingOrder}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moveDraftItemByOffset(item.id, 1);
+                                }}
+                                title="Mover linha para baixo"
+                                aria-label={`Mover ${item.produto} para baixo`}
+                                className="p-0.5 rounded hover:bg-slate-200 text-slate-600 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </span>
+                            <span className="whitespace-nowrap">
+                              {previewOrder}
+                              {orderChanged && (
+                                <span className="ml-1 text-[10px] font-normal text-slate-400">
+                                  ({item.rowOrder})
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-1.5">
+                            {isRowEditEnabled ? (
+                              <input
+                                type="checkbox"
+                                aria-label={`Selecionar linha ${item.rowOrder}`}
+                                checked={isRowSelected}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                    handleMultiSelect(
+                                      item.id,
+                                      null,
+                                      e.shiftKey,
+                                      e.ctrlKey || e.metaKey
+                                    );
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  if ((e.nativeEvent as MouseEvent).shiftKey) return;
+                                  handleMultiSelect(item.id, null, false, false, true);
+                                }}
+                                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer shrink-0"
+                              />
+                            ) : (
+                              <span />
+                            )}
+                            <span>{item.rowOrder}</span>
+                          </div>
+                        )}
                       </td>
 
                       {/* A · Produto + Yellow Pin indicator when item has annotations */}
                       <td
-                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'produto')}
-                        onClickCapture={handleCellClickCapture}
+                        onMouseDownCapture={(e) =>
+                          isRowEditEnabled && handleCellMouseDownCapture(e, item.id, 'produto')
+                        }
+                        onClickCapture={(e) => isRowEditEnabled && handleCellClickCapture(e)}
                         className={`py-1 px-1.5 border-r border-slate-200 max-w-[280px] ${cellSelRing('produto')}`}
                       >
                         <div className="flex items-center gap-1">
                           <div className="flex-1 min-w-0">
                             <EditableTextCell
                               value={item.produto}
-                              canEdit={canEdit}
+                              canEdit={isRowEditEnabled}
                               maxLength={LIMITS.PRODUTO_MAX}
                               displayMode={textDisplayMode}
                               onFocusRow={() => handleFocusRow(item.id, 'produto')}
                               onSave={(next) => void updateSheetItemField(item.id, 'produto', next)}
                             />
                           </div>
-                          {linkedNotes.length > 0 && (
+                          {linkedNotes.length > 0 && !reorderMode && (
                             <button
                               type="button"
                               onMouseDown={(e) => e.stopPropagation()}
@@ -1458,11 +1772,13 @@ export function SpreadsheetGrid({
 
                       {/* B · Situação */}
                       <td
-                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'situacao')}
-                        onClickCapture={handleCellClickCapture}
+                        onMouseDownCapture={(e) =>
+                          isRowEditEnabled && handleCellMouseDownCapture(e, item.id, 'situacao')
+                        }
+                        onClickCapture={(e) => isRowEditEnabled && handleCellClickCapture(e)}
                         className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('situacao')}`}
                       >
-                        {canEdit ? (
+                        {isRowEditEnabled ? (
                           <select
                             aria-label={`Situação de ${item.produto}`}
                             value={item.situacao}
@@ -1512,11 +1828,13 @@ export function SpreadsheetGrid({
 
                       {/* D · Material */}
                       <td
-                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'material')}
-                        onClickCapture={handleCellClickCapture}
+                        onMouseDownCapture={(e) =>
+                          isRowEditEnabled && handleCellMouseDownCapture(e, item.id, 'material')
+                        }
+                        onClickCapture={(e) => isRowEditEnabled && handleCellClickCapture(e)}
                         className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('material')}`}
                       >
-                        {canEdit ? (
+                        {isRowEditEnabled ? (
                           <select
                             aria-label={`Material de ${item.produto}`}
                             value={item.material}
@@ -1544,12 +1862,12 @@ export function SpreadsheetGrid({
                       {/* E · Produto/peça */}
                       <td
                         onMouseDownCapture={(e) =>
-                          handleCellMouseDownCapture(e, item.id, 'produtoPeca')
+                          isRowEditEnabled && handleCellMouseDownCapture(e, item.id, 'produtoPeca')
                         }
-                        onClickCapture={handleCellClickCapture}
+                        onClickCapture={(e) => isRowEditEnabled && handleCellClickCapture(e)}
                         className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('produtoPeca')}`}
                       >
-                        {canEdit ? (
+                        {isRowEditEnabled ? (
                           <select
                             aria-label={`Produto/peça de ${item.produto}`}
                             value={item.produtoPeca}
@@ -1578,11 +1896,13 @@ export function SpreadsheetGrid({
 
                       {/* F · Tamanho */}
                       <td
-                        onMouseDownCapture={(e) => handleCellMouseDownCapture(e, item.id, 'tamanho')}
-                        onClickCapture={handleCellClickCapture}
+                        onMouseDownCapture={(e) =>
+                          isRowEditEnabled && handleCellMouseDownCapture(e, item.id, 'tamanho')
+                        }
+                        onClickCapture={(e) => isRowEditEnabled && handleCellClickCapture(e)}
                         className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('tamanho')}`}
                       >
-                        {canEdit ? (
+                        {isRowEditEnabled ? (
                           <select
                             aria-label={`Tamanho de ${item.produto}`}
                             value={item.tamanho}
@@ -1612,15 +1932,15 @@ export function SpreadsheetGrid({
                       {/* G · Quantidade + Math expressions + Decrement / Increment buttons */}
                       <td
                         onMouseDownCapture={(e) =>
-                          handleCellMouseDownCapture(e, item.id, 'quantidade')
+                          isRowEditEnabled && handleCellMouseDownCapture(e, item.id, 'quantidade')
                         }
-                        onClickCapture={handleCellClickCapture}
+                        onClickCapture={(e) => isRowEditEnabled && handleCellClickCapture(e)}
                         className={`py-1 px-1.5 border-r border-slate-200 ${cellSelRing('quantidade')}`}
                       >
                         {(() => {
                           const qtyTrimmed = item.quantidade.trim();
                           const canStepQty =
-                            canEdit &&
+                            isRowEditEnabled &&
                             (qtyTrimmed === '' || /^\d+(\s*\/\s*\d+)?$/.test(qtyTrimmed));
                           const canDecrementQty =
                             canStepQty &&
@@ -1632,7 +1952,7 @@ export function SpreadsheetGrid({
                               <div className="flex-1 min-w-0">
                                 <EditableTextCell
                                   value={item.quantidade}
-                                  canEdit={canEdit}
+                                  canEdit={isRowEditEnabled}
                                   maxLength={LIMITS.QUANTIDADE_MAX}
                                   mono
                                   editHint="Suporta contas (+, -, *, x). Ex.: +50, 10*2, 10x2 e Enter"
@@ -1692,7 +2012,7 @@ export function SpreadsheetGrid({
                             </span>
                           </div>
 
-                          {canEdit && (
+                          {isRowEditEnabled && (
                             <div className="flex items-center gap-1 shrink-0">
                               {onCreateItemNote && (
                                 <button
@@ -1711,6 +2031,17 @@ export function SpreadsheetGrid({
                                   <StickyNote className="w-3.5 h-3.5" />
                                 </button>
                               )}
+
+                              <button
+                                type="button"
+                                disabled={duplicatingId === item.id}
+                                onClick={() => void handleDuplicateItem(item.id)}
+                                className="p-1 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded transition-colors cursor-pointer disabled:opacity-50"
+                                title={`Duplicar item "${item.produto}"`}
+                                aria-label={`Duplicar ${item.produto}`}
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
 
                               {confirmDeleteId === item.id ? (
                                 <div className="flex items-center gap-1">

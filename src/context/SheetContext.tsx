@@ -108,6 +108,8 @@ interface SheetContextValue {
     value: string
   ) => Promise<void>;
   deleteSheetItem: (itemId: string) => Promise<void>;
+  duplicateSheetItem: (itemId: string) => Promise<string | null>;
+  reorderSheetItems: (orderedItemIds: string[]) => Promise<void>;
 
   addNotepadBlock: (payload: {
     title: string;
@@ -177,6 +179,13 @@ function sanitizeNotepadColor(color?: string): NotepadColor {
   return 'slate';
 }
 
+type ReorderChange = {
+  itemId: string;
+  itemLabel: string;
+  oldOrder: number;
+  newOrder: number;
+};
+
 type HistoryAction =
   | { type: 'create'; item: SheetItem }
   | { type: 'delete'; item: SheetItem }
@@ -194,6 +203,10 @@ type HistoryAction =
       type: 'batchUpdate';
       field: EditableSheetField;
       changes: BatchUpdateChange[];
+    }
+  | {
+      type: 'reorder';
+      changes: ReorderChange[];
     };
 
 const MAX_HISTORY = 40;
@@ -1022,6 +1035,176 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     [user, canEdit, items, pushHistory, showNotice, recordChangeLog]
   );
 
+  const duplicateSheetItem = useCallback(
+    async (itemId: string): Promise<string | null> => {
+      if (!user || !canEdit || !db) return null;
+      const source = items.find((i) => i.id === itemId);
+      if (!source) return null;
+
+      const maxOrder = items.reduce((max, item) => Math.max(max, item.rowOrder || 1), 1);
+      const nextOrder = maxOrder + 1;
+      const newId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const displayName = (user.displayName || user.email || 'Colaborador').slice(
+        0,
+        LIMITS.DISPLAY_NAME_MAX
+      );
+      const nowStr = formatPtBrDateTime().slice(0, LIMITS.DATA_HORA_MAX);
+      const upperStatus = source.situacao.trim().toUpperCase();
+      const nextStatusUpdatedAt =
+        upperStatus === 'OK' || upperStatus === 'FAZENDO' ? nowStr : '';
+
+      const snapshotItem: SheetItem = {
+        id: newId,
+        rowOrder: nextOrder,
+        produto: source.produto.slice(0, LIMITS.PRODUTO_MAX),
+        situacao: source.situacao.slice(0, LIMITS.SITUACAO_MAX),
+        dataHora: nowStr,
+        statusUpdatedAt: nextStatusUpdatedAt,
+        material: source.material.slice(0, LIMITS.MATERIAL_MAX),
+        produtoPeca: source.produtoPeca.slice(0, LIMITS.PRODUTO_PECA_MAX),
+        tamanho: source.tamanho.slice(0, LIMITS.TAMANHO_MAX),
+        quantidade: source.quantidade.slice(0, LIMITS.QUANTIDADE_MAX),
+        observacao: (source.observacao || '').slice(0, LIMITS.OBSERVACAO_MAX),
+        createdByUid: user.uid,
+        createdByName: displayName,
+        updatedByUid: user.uid,
+        updatedByName: displayName,
+      };
+
+      try {
+        await setDoc(doc(db, 'sheet_items', newId), {
+          rowOrder: snapshotItem.rowOrder,
+          produto: snapshotItem.produto,
+          situacao: snapshotItem.situacao,
+          dataHora: snapshotItem.dataHora,
+          statusUpdatedAt: snapshotItem.statusUpdatedAt,
+          material: snapshotItem.material,
+          produtoPeca: snapshotItem.produtoPeca,
+          tamanho: snapshotItem.tamanho,
+          quantidade: snapshotItem.quantidade,
+          observacao: snapshotItem.observacao,
+          createdByUid: snapshotItem.createdByUid,
+          createdByName: snapshotItem.createdByName,
+          updatedByUid: snapshotItem.updatedByUid,
+          updatedByName: snapshotItem.updatedByName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushHistory({ type: 'create', item: snapshotItem });
+        showNotice(
+          `Item "${snapshotItem.produto}" duplicado na linha #${snapshotItem.rowOrder}.`,
+          true
+        );
+        void recordChangeLog({
+          category: 'item',
+          action: 'create',
+          targetId: newId,
+          targetLabel: snapshotItem.produto,
+          field: 'Duplicar item',
+          beforeValue: `#${source.rowOrder} · ${source.produto}`.slice(0, LIMITS.LOG_VALUE_MAX),
+          afterValue: `#${snapshotItem.rowOrder} · ${snapshotItem.produto}`.slice(
+            0,
+            LIMITS.LOG_VALUE_MAX
+          ),
+          description: `Duplicou o item #${source.rowOrder} "${source.produto}" para a linha #${snapshotItem.rowOrder}`,
+        });
+        return newId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `sheet_items/${newId}`);
+        return null;
+      }
+    },
+    [user, canEdit, items, pushHistory, showNotice, recordChangeLog]
+  );
+
+  const reorderSheetItems = useCallback(
+    async (orderedItemIds: string[]) => {
+      if (!user || !canEdit || !db || items.length === 0) return;
+
+      const sortedBaseOrders = [...items].map((i) => i.rowOrder).sort((a, b) => a - b);
+      const uniqueOrders: number[] = [];
+      for (const ord of sortedBaseOrders) {
+        const prev = uniqueOrders[uniqueOrders.length - 1];
+        uniqueOrders.push(prev !== undefined && ord <= prev ? prev + 1 : ord);
+      }
+
+      const itemMap = new Map(items.map((item) => [item.id, item]));
+      const seen = new Set<string>();
+      const finalList: SheetItem[] = [];
+      for (const id of orderedItemIds) {
+        const found = itemMap.get(id);
+        if (found && !seen.has(id)) {
+          seen.add(id);
+          finalList.push(found);
+        }
+      }
+      const remaining = [...items]
+        .filter((item) => !seen.has(item.id))
+        .sort((a, b) => a.rowOrder - b.rowOrder);
+      finalList.push(...remaining);
+
+      const changes: ReorderChange[] = [];
+      finalList.forEach((item, idx) => {
+        const nextOrder = uniqueOrders[idx] ?? idx + 1;
+        if (item.rowOrder !== nextOrder) {
+          changes.push({
+            itemId: item.id,
+            itemLabel: item.produto.slice(0, LIMITS.LOG_TARGET_LABEL_MAX),
+            oldOrder: item.rowOrder,
+            newOrder: nextOrder,
+          });
+        }
+      });
+
+      if (changes.length === 0) return;
+
+      const displayName = (user.displayName || user.email || 'Colaborador').slice(
+        0,
+        LIMITS.DISPLAY_NAME_MAX
+      );
+
+      try {
+        for (let i = 0; i < changes.length; i += 450) {
+          const chunk = changes.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const ch of chunk) {
+            batch.update(doc(db, 'sheet_items', ch.itemId), {
+              rowOrder: ch.newOrder,
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        pushHistory({ type: 'reorder', changes });
+        showNotice(
+          `Ordem de ${changes.length} ${changes.length === 1 ? 'item atualizada' : 'itens atualizada'}. Use Ctrl+Z para desfazer.`,
+          true
+        );
+        void recordChangeLog({
+          category: 'batch',
+          action: 'batch_update',
+          targetId: '',
+          targetLabel: `${changes.length} ${changes.length === 1 ? 'item' : 'itens'}`,
+          field: 'Ordem (#)',
+          beforeValue: '',
+          afterValue: '',
+          description: `Reordenou ${changes.length} ${changes.length === 1 ? 'item' : 'itens'} na planilha`,
+          batchDetails: changes.map((ch) => ({
+            itemId: ch.itemId,
+            itemLabel: ch.itemLabel,
+            beforeValue: `#${ch.oldOrder}`,
+            afterValue: `#${ch.newOrder}`,
+          })),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, 'sheet_items');
+      }
+    },
+    [user, canEdit, items, pushHistory, showNotice, recordChangeLog]
+  );
+
   const batchUpdateSheetItemsField = useCallback(
     async (
       itemIds: string[],
@@ -1201,7 +1384,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           afterValue: lastAction.oldValue,
           description: `Desfez alteração de ${FIELD_LABELS[lastAction.field]} em "${lastAction.produtoLabel}" (voltou para "${lastAction.oldValue || '—'}")`,
         });
-      } else {
+      } else if (lastAction.type === 'batchUpdate') {
         for (let i = 0; i < lastAction.changes.length; i += 450) {
           const chunk = lastAction.changes.slice(i, i + 450);
           const batch = writeBatch(db);
@@ -1236,6 +1419,37 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             afterValue: ch.oldValue,
           })),
         });
+      } else {
+        for (let i = 0; i < lastAction.changes.length; i += 450) {
+          const chunk = lastAction.changes.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const ch of chunk) {
+            batch.update(doc(db, 'sheet_items', ch.itemId), {
+              rowOrder: ch.oldOrder,
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        showNotice(`Reordenação de ${lastAction.changes.length} itens desfeita.`);
+        void recordChangeLog({
+          category: 'undo',
+          action: 'restore',
+          targetId: '',
+          targetLabel: `${lastAction.changes.length} itens`,
+          field: 'Ordem (#)',
+          beforeValue: '',
+          afterValue: '',
+          description: `Desfez reordenação de ${lastAction.changes.length} itens na planilha`,
+          batchDetails: lastAction.changes.map((ch) => ({
+            itemId: ch.itemId,
+            itemLabel: ch.itemLabel,
+            beforeValue: `#${ch.newOrder}`,
+            afterValue: `#${ch.oldOrder}`,
+          })),
+        });
       }
 
       setUndoStack((prev) => prev.slice(0, -1));
@@ -1250,7 +1464,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       const targetPath =
         lastAction.type === 'update'
           ? `sheet_items/${lastAction.itemId}`
-          : lastAction.type === 'batchUpdate'
+          : lastAction.type === 'batchUpdate' || lastAction.type === 'reorder'
             ? 'sheet_items'
             : `sheet_items/${lastAction.item.id}`;
       handleFirestoreError(error, op, targetPath);
@@ -1337,7 +1551,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
           afterValue: nextAction.newValue,
           description: `Refez alteração de ${FIELD_LABELS[nextAction.field]} em "${nextAction.produtoLabel}" (para "${nextAction.newValue || '—'}")`,
         });
-      } else {
+      } else if (nextAction.type === 'batchUpdate') {
         for (let i = 0; i < nextAction.changes.length; i += 450) {
           const chunk = nextAction.changes.slice(i, i + 450);
           const batch = writeBatch(db);
@@ -1372,6 +1586,37 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
             afterValue: ch.newValue,
           })),
         });
+      } else {
+        for (let i = 0; i < nextAction.changes.length; i += 450) {
+          const chunk = nextAction.changes.slice(i, i + 450);
+          const batch = writeBatch(db);
+          for (const ch of chunk) {
+            batch.update(doc(db, 'sheet_items', ch.itemId), {
+              rowOrder: ch.newOrder,
+              updatedByUid: user.uid,
+              updatedByName: displayName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        showNotice(`Reordenação de ${nextAction.changes.length} itens refeita.`);
+        void recordChangeLog({
+          category: 'redo',
+          action: 'restore',
+          targetId: '',
+          targetLabel: `${nextAction.changes.length} itens`,
+          field: 'Ordem (#)',
+          beforeValue: '',
+          afterValue: '',
+          description: `Refez reordenação de ${nextAction.changes.length} itens na planilha`,
+          batchDetails: nextAction.changes.map((ch) => ({
+            itemId: ch.itemId,
+            itemLabel: ch.itemLabel,
+            beforeValue: `#${ch.oldOrder}`,
+            afterValue: `#${ch.newOrder}`,
+          })),
+        });
       }
 
       setRedoStack((prev) => prev.slice(0, -1));
@@ -1386,7 +1631,7 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
       const targetPath =
         nextAction.type === 'update'
           ? `sheet_items/${nextAction.itemId}`
-          : nextAction.type === 'batchUpdate'
+          : nextAction.type === 'batchUpdate' || nextAction.type === 'reorder'
             ? 'sheet_items'
             : `sheet_items/${nextAction.item.id}`;
       handleFirestoreError(error, op, targetPath);
@@ -1954,6 +2199,8 @@ export function SheetProvider({ children }: { children: React.ReactNode }) {
     updateSheetItemField,
     batchUpdateSheetItemsField,
     deleteSheetItem,
+    duplicateSheetItem,
+    reorderSheetItems,
     addNotepadBlock,
     updateNotepadBlock,
     deleteNotepadBlock,

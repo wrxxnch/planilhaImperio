@@ -6,9 +6,9 @@ export function HowToUseView() {
         'Clique no botão "Adicionar Item" na aba Planilha para informar o nome do produto e confirmar a data e hora atual (DD/MM/AAAA HH:MM:SS). O item entra na próxima linha da lista com situação vazia para preenchimento direto na tabela.',
     },
     {
-      topic: 'Edição direta na lista em tempo real',
+      topic: 'Edição direta, duplicar e editar ordem',
       detail:
-        'Clique em qualquer célula editável da tabela (Produto, Situação, Material, Produto/peça, Tamanho ou Quantidade) para alterar. A coluna C (Data/hora) é registrada na criação e permanece somente leitura. Use Ctrl+Z para desfazer (inclusive exclusões acidentais) e Ctrl+Y para refazer.',
+        'Clique em qualquer célula editável da tabela (Produto, Situação, Material, Produto/peça, Tamanho ou Quantidade) para alterar. A coluna C (Data/hora) é registrada na criação e permanece somente leitura. Use o ícone de cópia na linha para duplicar um item, clique em "Editar ordem" para arrastar e reorganizar as linhas e use Ctrl+Z / Ctrl+Y para desfazer ou refazer.',
     },
     {
       topic: 'Status e cores personalizadas (Coluna B)',
